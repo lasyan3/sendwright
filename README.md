@@ -22,6 +22,11 @@ Dans Insomnia : exporter la collection au format **Insomnia v5** (YAML).
 - Les requêtes ouvertes sont des onglets, verticaux à droite ou horizontaux en haut selon les préférences ; chacun garde sa dernière réponse. Clic du milieu ou `Ctrl+W` pour fermer.
 - Les variables sont en violet, ou en rouge si elles sont introuvables. Le survol affiche leur valeur et leur provenance ;
   un clic sur une variable de l'URL permet de la modifier.
+- **Paramètres** : aperçu de l'URL envoyée (hors scripts et authentification) avec bouton de copie, import des paramètres
+  écrits dans l'URL, modification en tableau ou en bloc (une ligne par entrée).
+- **Corps** : formulaire multipart ou URL encodé, GraphQL, JSON, XML, YAML, EDN, texte, fichier ou aucun.
+  Changer de type met à jour l'en-tête `Content-Type` ; une question est posée si le contenu ne peut pas être converti.
+- **Auth** : clé d'API, Basic, Bearer, héritée du parent ou aucune.
 - Un point ou un nombre signale les onglets qui contiennent des données (entrées désactivées non comptées).
 
 ## Préférences
@@ -49,8 +54,8 @@ Insomnia ne voit les changements qu'après une réimportation du fichier.
 ## Code
 
 `src/model.rs` import · `src/render.rs` variables · `src/script.rs` et `assets/js/prelude.js` scripts ·
-`src/save.rs` enregistrement · `src/prefs.rs` préférences · `src/http.rs` envoi · `src/pipeline.rs` déroulé · `src/vars.rs` valeur des variables affichées ·
-`src/main.rs` interface · `src/look.rs` couleurs, pastilles et indicateurs · `tests/end_to_end.rs` tests.
+`src/save.rs` enregistrement · `src/prefs.rs` préférences · `src/edit.rs` types de corps, authentification et import d'URL · `src/http.rs` envoi · `src/pipeline.rs` déroulé · `src/vars.rs` valeur des variables affichées ·
+`src/main.rs` interface · `src/table.rs` tableau nom / valeur · `src/input.rs` champs à variables · `src/look.rs` couleurs, pastilles et indicateurs · `tests/end_to_end.rs` tests.
 
 `assets/icon/icon.svg` est l'icône d'origine ; `icon.ico` en est tiré (16 à 256 px) et `build.rs` l'intègre à l'exécutable.
 

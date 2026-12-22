@@ -1,15 +1,20 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Interface GPUI. Usage : `insomnia-lite [export.yaml]`.
+mod input;
 mod look;
+mod table;
 
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _, Theme,
     button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
+    clipboard::Clipboard,
     h_flex,
     input::{
-        Editor, EditorState, InlineToken, Input, InputContent, InputEvent, InputState, RangeDecoration,
-        RangeDecorationCollection, RangeDecorationStyle, TextDecoration, TextDecorationCollection,
+        Editor, EditorState, InputEvent, InputState, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle,
+        TextDecoration, TextDecorationCollection,
     },
+    menu::{DropdownMenu as _, PopupMenuItem},
     popover::Popover,
     radio::{Radio, RadioGroup},
     resizable::{h_resizable, resizable_panel},
@@ -21,14 +26,16 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use insomnia_lite::{
+    edit::{self, AUTH_TYPES, BODY_TYPES, BodyType, KEY_PLACES},
     http::Client,
-    model::{Body, Collection, Kind, Pair},
+    model::{Body, Collection, Kind, Pair, Request},
     pipeline::{self, Outcome},
     prefs::{self, Preferences, TabLayout},
     save::Document,
     vars::{Scope, tags},
 };
 use look::{Content, Method, SharedScope};
+use serde_json::{Value, json};
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -36,14 +43,30 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
+use table::{Edited, Table};
 
 actions!(insomnia_lite, [Send, Open, Save, CloseTab, EditPreferences]);
 
 const METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
-const TABS: [&str; 6] = ["Corps", "Paramètres", "En-têtes", "Script avant", "Script après", "Env."];
+/// Onglets de la requête, dans l'ordre d'affichage. Les six premiers numéros sont aussi ceux de `fields`.
+const TABS: [(usize, &str); 7] = [
+    (BODY_TAB, "Corps"),
+    (PARAMS_TAB, "Paramètres"),
+    (AUTH_TAB, "Auth"),
+    (HEADERS_TAB, "En-têtes"),
+    (3, "Script avant"),
+    (4, "Script après"),
+    (ENV_TAB, "Env."),
+];
+const BODY_TAB: usize = 0;
+const PARAMS_TAB: usize = 1;
+const HEADERS_TAB: usize = 2;
 const ENV_TAB: usize = 5;
-/// Onglets dont le texte peut contenir des variables `{{ … }}`.
-const TEMPLATED: [usize; 4] = [0, 1, 2, ENV_TAB];
+const AUTH_TAB: usize = 7;
+/// Éditeur des variables GraphQL, affiché sous le corps.
+const VARIABLES: usize = 6;
+/// Éditeurs dont le texte peut contenir des variables `{{ … }}`.
+const TEMPLATED: [usize; 5] = [BODY_TAB, PARAMS_TAB, HEADERS_TAB, ENV_TAB, VARIABLES];
 /// Au-delà, seul le début de la réponse est affiché (la réponse complète reste accessible aux scripts).
 const MAX_SHOWN: usize = 5 * 1024 * 1024;
 
@@ -99,6 +122,14 @@ struct Sent {
     shown: SharedString,
 }
 
+/// Champ de texte de l'authentification.
+struct AuthField {
+    label: &'static str,
+    state: Entity<InputState>,
+    masked: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
 struct LiteApp {
     client: Client,
     collection: Collection,
@@ -122,8 +153,16 @@ struct LiteApp {
     method: Entity<SelectState<Vec<Method>>>,
     env_select: Entity<SelectState<Vec<SharedString>>>,
     url: Entity<InputState>,
-    /// Même ordre que `TABS`.
-    fields: [Field; 6],
+    /// Corps, paramètres en bloc, en-têtes, scripts, environnement et variables GraphQL.
+    fields: [Field; 7],
+    params: Entity<Table>,
+    /// Paramètres modifiés en texte plutôt que dans le tableau.
+    bulk: bool,
+    form: Entity<Table>,
+    body_file: Entity<InputState>,
+    /// Le corps est affiché en deux éditeurs : requête et variables GraphQL.
+    graphql: bool,
+    auth_fields: Vec<AuthField>,
     response: Entity<EditorState>,
     scope: SharedScope,
     icon: Arc<Image>,
@@ -174,28 +213,54 @@ fn size(bytes: usize) -> String {
     }
 }
 
+fn line_hint(cx: &App) -> Div {
+    div().text_xs().text_color(cx.theme().muted_foreground).child("Une ligne par entrée : « nom: valeur ». « # » en début de ligne la désactive.")
+}
+
 impl LiteApp {
     fn new(path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let methods: Vec<Method> = METHODS.iter().map(|m| Method((*m).into())).collect();
         let method = cx.new(|cx| SelectState::new(methods, Some(IndexPath::new(0)), window, cx));
         let env_select = cx.new(|cx| SelectState::new(Vec::<SharedString>::new(), None, window, cx));
         let url = cx.new(|cx| InputState::new(window, cx).placeholder("https://…"));
-        let fields = ["json", "text", "text", "javascript", "javascript", "json"].map(|l| Field::new(l, window, cx));
+        let fields = ["json", "text", "text", "javascript", "javascript", "json", "json"].map(|l| Field::new(l, window, cx));
         let response = cx.new(|cx| EditorState::new(window, cx).language("json").line_number(true));
         let scope: SharedScope = Rc::new(RefCell::new(Scope::new(&Collection::default(), None, 0, None)));
         for i in TEMPLATED {
             let hover = Rc::new(look::VariableHover(scope.clone()));
             fields[i].state.update(cx, |s, _| s.lsp_mut().hover_provider = Some(hover));
         }
+        let params = cx.new(|_| Table::new(scope.clone()));
+        let form = cx.new(|_| Table::new(scope.clone()));
+        let body_file = cx.new(|cx| InputState::new(window, cx).placeholder("chemin du fichier"));
         let mut subscriptions = vec![
-            cx.subscribe_in(&url, window, |this, _, event: &InputEvent, window, cx| match event {
+            cx.subscribe_in(&url, window, |this, state, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.send(window, cx),
-                InputEvent::Change => this.set_dirty(true, cx),
-                InputEvent::Blur => this.leave_variable(cx),
+                InputEvent::Change => {
+                    // Reporté aussitôt, pour l'aperçu de l'URL.
+                    let url = state.read(cx).value().to_string();
+                    this.edit_request(cx, |r| r.url = url);
+                }
                 _ => {}
             }),
-            // Suit la saisie et le curseur : une variable redevient une pastille dès que le curseur en sort.
-            cx.observe(&url, |this, _, cx| this.mark_url(cx)),
+            cx.subscribe(&params, |this, table, _: &Edited, cx| {
+                let params = edit::pairs(&table.read(cx).parts());
+                this.edit_request(cx, |r| r.params = params);
+            }),
+            cx.subscribe(&form, |this, table, _: &Edited, cx| {
+                let parts = table.read(cx).parts();
+                this.edit_request(cx, |r| match &mut r.body {
+                    Body::Form(form) => *form = edit::pairs(&parts),
+                    Body::Multipart(form) => *form = parts,
+                    _ => {}
+                });
+            }),
+            cx.subscribe(&body_file, |this, state, event: &InputEvent, cx| {
+                if let InputEvent::Change = event {
+                    let path = state.read(cx).value().to_string();
+                    this.edit_request(cx, |r| r.body = Body::File(path));
+                }
+            }),
             cx.subscribe(&method, |this, select, _: &SelectEvent<Vec<Method>>, cx| {
                 // Reporté aussitôt pour que la liste et l'onglet changent de couleur.
                 if let (Some(index), Some(method)) = (this.selected, select.read(cx).selected_value().cloned())
@@ -218,9 +283,14 @@ impl LiteApp {
                 cx.notify();
             }),
         ];
+        subscriptions.extend([&url, &body_file].into_iter().flat_map(|state| input::watch(state, cx)));
         subscriptions.extend(fields.iter().enumerate().map(|(i, field)| {
-            cx.subscribe(&field.state, move |this, _, event: &InputEvent, cx| {
+            cx.subscribe(&field.state, move |this, state, event: &InputEvent, cx| {
                 if let InputEvent::Change = event {
+                    if i == PARAMS_TAB {
+                        let params = from_lines(&state.read(cx).value());
+                        this.edit_request(cx, |r| r.params = params);
+                    }
                     this.set_dirty(true, cx);
                     if i == ENV_TAB {
                         this.refresh_scope(cx);
@@ -267,6 +337,12 @@ impl LiteApp {
             env_select,
             url,
             fields,
+            params,
+            bulk: false,
+            form,
+            body_file,
+            graphql: false,
+            auth_fields: vec![],
             response,
             scope,
             icon: look::app_icon(),
@@ -304,6 +380,183 @@ impl LiteApp {
     fn show_opened_tab(&self) {
         if let Some(position) = self.opened.iter().position(|i| Some(*i) == self.selected) {
             self.opened_scroll.scroll_to_item(position);
+        }
+    }
+
+    fn request(&self) -> Option<&Request> {
+        match &self.collection.nodes[self.selected?].kind {
+            Kind::Request(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    /// Modifie la requête affichée.
+    fn edit_request(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Request)) {
+        let Some(index) = self.selected else { return };
+        if let Kind::Request(r) = &mut self.collection.nodes[index].kind {
+            change(r);
+            self.dirty = true;
+            cx.notify();
+        }
+    }
+
+    /// Affiche les paramètres de la requête, dans le tableau et en texte.
+    fn load_params(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let params = self.request().map(|r| r.params.clone()).unwrap_or_default();
+        self.fields[PARAMS_TAB].load(to_lines(&params), window, cx);
+        self.fields[PARAMS_TAB].highlight(&self.scope.borrow(), cx);
+        self.params.update(cx, |t, cx| t.load(edit::parts(&params), false, window, cx));
+    }
+
+    /// Déplace les paramètres écrits dans l'URL vers le tableau.
+    fn import_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((url, params)) = self.request().and_then(|r| edit::split_query(&r.url, r.encode_url)) else { return };
+        self.url.update(cx, |s, cx| s.set_value(url.clone(), window, cx));
+        self.edit_request(cx, |r| {
+            r.url = url;
+            r.params.extend(params);
+        });
+        self.load_params(window, cx);
+    }
+
+    /// Affiche le corps de la requête dans l'éditeur qui convient à son type.
+    fn load_body(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (kind, body) = self.request().map_or((BodyType::None, Body::None), |r| (BodyType::of(r), r.body.clone()));
+        let (mut text, mut variables, mut parts, mut path) = (String::new(), String::new(), vec![], String::new());
+        self.graphql = false;
+        let files = matches!(body, Body::Multipart(_));
+        match body {
+            Body::Text(t) => match edit::graphql_parts(&t).filter(|_| kind == BodyType::GraphQl) {
+                Some(graphql) => {
+                    self.graphql = true;
+                    (text, variables) = graphql;
+                }
+                None => text = t,
+            },
+            Body::Form(form) => parts = edit::parts(&form),
+            Body::Multipart(form) => parts = form,
+            Body::File(file) => path = file,
+            Body::None => {}
+        }
+        let language = if kind == BodyType::Json { "json" } else { "text" };
+        self.fields[BODY_TAB].state.update(cx, |s, cx| s.set_highlighter(language, cx));
+        self.fields[BODY_TAB].load(text, window, cx);
+        self.fields[VARIABLES].load(variables, window, cx);
+        for i in [BODY_TAB, VARIABLES] {
+            self.fields[i].highlight(&self.scope.borrow(), cx);
+        }
+        self.form.update(cx, |t, cx| t.load(parts, files, window, cx));
+        self.body_file.update(cx, |s, cx| s.set_value(path, window, cx));
+    }
+
+    fn change_body_type(&mut self, kind: BodyType, window: &mut Window, cx: &mut Context<Self>) {
+        // La saisie en cours est reprise dans le nouveau type.
+        if !self.commit(cx) || self.request().is_none_or(|r| BodyType::of(r) == kind) {
+            return;
+        }
+        let Some(index) = self.selected else { return };
+        let apply = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            edit::set_body_type(&mut this.collection.nodes[index], kind);
+            this.set_dirty(true, cx);
+            if this.selected == Some(index) {
+                this.load_body(window, cx);
+                let headers = to_lines(&this.collection.nodes[index].headers);
+                this.fields[HEADERS_TAB].load(headers, window, cx);
+                this.fields[HEADERS_TAB].highlight(&this.scope.borrow(), cx);
+            }
+            cx.notify();
+        };
+        if self.request().is_some_and(|r| edit::body_type_erases(r, kind)) {
+            let detail = format!("Il ne peut pas être converti en « {} ».", kind.label());
+            self.ask("Effacer le corps actuel ?", &detail, &["Effacer", "Annuler"], window, cx, move |this, answer, window, cx| {
+                if answer == 0 {
+                    apply(this, window, cx);
+                }
+            });
+        } else {
+            apply(self, window, cx);
+        }
+    }
+
+    fn choose_body_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.selected;
+        let paths = cx.prompt_for_paths(table::one_file());
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(mut paths))) = paths.await
+                && let Some(path) = paths.pop()
+            {
+                this.update_in(cx, |this, window, cx| {
+                    if this.selected == selected && matches!(this.request(), Some(r) if matches!(r.body, Body::File(_))) {
+                        let path = path.display().to_string();
+                        this.edit_request(cx, |r| r.body = Body::File(path.clone()));
+                        this.body_file.update(cx, |s, cx| s.set_value(path, window, cx));
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn auth(&self) -> &Value {
+        self.selected.map_or(&Value::Null, |i| &self.collection.nodes[i].auth)
+    }
+
+    fn edit_auth(&mut self, key: &str, value: Value, cx: &mut Context<Self>) {
+        if let Some(index) = self.selected {
+            self.collection.nodes[index].auth[key] = value;
+            self.dirty = true;
+            cx.notify();
+        }
+    }
+
+    /// Crée les champs du type d'authentification de la requête.
+    fn load_auth(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let auth = self.auth().clone();
+        let fields = AUTH_TYPES.iter().find(|t| t.id == edit::auth_type(&auth)).map_or(&[][..], |t| t.fields);
+        self.auth_fields = fields
+            .iter()
+            .map(|(key, label)| {
+                let key = *key;
+                let masked = key == "password";
+                let value = auth[key].as_str().unwrap_or_default().to_owned();
+                let hint = if key == "prefix" { "Bearer" } else { "" };
+                let state = cx.new(|cx| InputState::new(window, cx).masked(masked).placeholder(hint).default_value(value));
+                input::mark(&state, cx);
+                let mut subscriptions = Vec::from(input::watch(&state, cx));
+                subscriptions.push(cx.subscribe(&state, move |this, state, event: &InputEvent, cx| {
+                    if let InputEvent::Change = event {
+                        let value = json!(state.read(cx).value().as_ref());
+                        this.edit_auth(key, value, cx);
+                    }
+                }));
+                AuthField { label, state, masked, _subscriptions: subscriptions }
+            })
+            .collect();
+    }
+
+    fn change_auth_type(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.selected else { return };
+        if edit::auth_type(self.auth()) == id {
+            return;
+        }
+        let apply = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.collection.nodes[index].auth = edit::new_auth(id);
+            this.set_dirty(true, cx);
+            if this.selected == Some(index) {
+                this.load_auth(window, cx);
+            }
+            cx.notify();
+        };
+        if edit::auth_is_filled(self.auth()) {
+            let detail = "Les informations saisies seront perdues.";
+            self.ask("Changer d'authentification ?", detail, &["Changer", "Annuler"], window, cx, move |this, answer, window, cx| {
+                if answer == 0 {
+                    apply(this, window, cx);
+                }
+            });
+        } else {
+            apply(self, window, cx);
         }
     }
 
@@ -505,62 +758,25 @@ impl LiteApp {
         for i in TEMPLATED {
             self.fields[i].highlight(&self.scope.borrow(), cx);
         }
-        self.mark_url(cx);
         // Une pastille inchangée peut avoir une nouvelle valeur.
-        self.url.update(cx, |_, cx| cx.notify());
-    }
-
-    /// Affiche les variables de l'URL en pastilles, sauf celle où se trouve le curseur.
-    fn mark_url(&mut self, cx: &mut Context<Self>) {
-        self.url.update(cx, |s, cx| {
-            let text = s.value();
-            let selection = s.selected_range();
-            let inside = |r: &std::ops::Range<usize>, at: usize| r.start < at && at < r.end;
-            let mut content = InputContent::new(text.clone());
-            for range in tags(&text) {
-                if inside(&range, selection.start) || inside(&range, selection.end) {
-                    continue;
-                }
-                let tag = text[range.clone()].to_owned();
-                let label = tag[2..tag.len() - 2].trim().to_owned();
-                let token = InlineToken::new(tag.clone(), tag).with_label(label);
-                if let Ok(marked) = content.clone().with_token(range, token) {
-                    content = marked;
-                }
-            }
-            // Refusé pendant une composition au clavier : la prochaine modification réessaie.
-            s.set_tokens(content, cx).ok();
-        });
-    }
-
-    /// Remplace une pastille par son texte, sélectionné, pour la modifier.
-    fn edit_variable(&mut self, range: std::ops::Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        self.url.update(cx, |s, cx| {
-            s.set_tokens(InputContent::new(s.value()), cx).ok();
-            let tag = s.value()[range.clone()].to_owned();
-            let inner = &tag[2..tag.len() - 2];
-            let start = range.start + 2 + inner.len() - inner.trim_start().len();
-            s.set_selected_range(start..start + inner.trim().len(), cx);
-            s.focus(window, cx);
-        });
-    }
-
-    /// En quittant l'URL, sort le curseur d'une variable en cours de modification.
-    fn leave_variable(&mut self, cx: &mut Context<Self>) {
-        self.url.update(cx, |s, cx| {
-            let at = s.selected_range();
-            if let Some(tag) = tags(&s.value()).into_iter().find(|r| r.start < at.end && at.start < r.end) {
-                s.set_selected_range(tag.end..tag.end, cx);
-            }
-        });
+        for state in [&self.url, &self.body_file].into_iter().chain(self.auth_fields.iter().map(|f| &f.state)) {
+            input::mark(state, cx);
+            state.update(cx, |_, cx| cx.notify());
+        }
+        for table in [&self.params, &self.form] {
+            table.update(cx, |t, cx| t.refresh(cx));
+        }
     }
 
     /// Vide les champs de la requête, quand aucune n'est affichée.
     fn clear_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = None;
-        for field in &mut self.fields[..ENV_TAB] {
-            field.load(String::new(), window, cx);
+        for i in [HEADERS_TAB, 3, 4] {
+            self.fields[i].load(String::new(), window, cx);
         }
+        self.load_params(window, cx);
+        self.load_body(window, cx);
+        self.load_auth(window, cx);
         self.url.update(cx, |s, cx| s.set_value("", window, cx));
         self.response.update(cx, |s, cx| s.set_value("", window, cx));
         self.refresh_scope(cx);
@@ -595,21 +811,19 @@ impl LiteApp {
         }
         let node = &self.collection.nodes[index];
         let Kind::Request(r) = &node.kind else { return };
-        let body = match &r.body {
-            Body::Text(t) => t.clone(),
-            Body::Form(f) => to_lines(f),
-            Body::None | Body::Multipart(_) | Body::File(_) => String::new(),
-        };
-        let texts = [body, to_lines(&r.params), to_lines(&node.headers), node.scripts.pre.clone(), node.scripts.after.clone()];
+        let texts = [to_lines(&node.headers), node.scripts.pre.clone(), node.scripts.after.clone()];
         let (method, url) = (r.method.clone(), r.url.clone());
         self.selected = Some(index);
         if !self.opened.contains(&index) {
             self.opened.push(index);
         }
         self.show_opened_tab();
-        for (field, text) in self.fields.iter_mut().zip(texts) {
+        for (field, text) in self.fields[HEADERS_TAB..].iter_mut().zip(texts) {
             field.load(text, window, cx);
         }
+        self.load_params(window, cx);
+        self.load_body(window, cx);
+        self.load_auth(window, cx);
         self.url.update(cx, |s, cx| s.set_value(url, window, cx));
         self.method.update(cx, |s, cx| {
             let mut methods: Vec<Method> = METHODS.iter().map(|m| Method((*m).into())).collect();
@@ -641,9 +855,27 @@ impl LiteApp {
                 }
             }
         }
+        if self.graphql {
+            let previous = [BODY_TAB, VARIABLES].map(|i| self.fields[i].loaded.clone());
+            let changed = [BODY_TAB, VARIABLES].map(|i| self.fields[i].changed(cx).is_some());
+            if changed.contains(&true)
+                && let Some(Request { body: Body::Text(text), .. }) = self.request()
+            {
+                match edit::graphql_body(text, &self.fields[BODY_TAB].loaded, &self.fields[VARIABLES].loaded) {
+                    Ok(text) => self.edit_request(cx, |r| r.body = Body::Text(text)),
+                    Err(e) => {
+                        [self.fields[BODY_TAB].loaded, self.fields[VARIABLES].loaded] = previous;
+                        self.tab = BODY_TAB;
+                        self.message = Some(format!("Variables GraphQL : JSON invalide ({e:#})").into());
+                        cx.notify();
+                        return false;
+                    }
+                }
+            }
+        }
         self.message = None;
         let Some(index) = self.selected else { return true };
-        let [body, params, headers, pre, after, _] = &mut self.fields;
+        let [body, params, headers, pre, after, ..] = &mut self.fields;
         let node = &mut self.collection.nodes[index];
         if let Some(text) = headers.changed(cx) {
             node.headers = from_lines(&text);
@@ -663,10 +895,7 @@ impl LiteApp {
                 r.params = from_lines(&text);
             }
             if let Some(text) = body.changed(cx) {
-                r.body = match r.body {
-                    Body::Form(_) => Body::Form(from_lines(&text)),
-                    _ => Body::Text(text.to_string()),
-                };
+                r.body = Body::Text(text.to_string());
             }
         }
         true
@@ -886,35 +1115,216 @@ impl LiteApp {
 
     /// Ce que contient l'onglet `tab` de la requête, saisie en cours comprise.
     fn content(&self, tab: usize, cx: &App) -> Content {
+        let enabled = |pairs: &[Pair]| Content::count(pairs.iter().filter(|p| !p.disabled).count());
+        if tab == AUTH_TAB {
+            let auth = self.auth();
+            return Content::present(!matches!(edit::auth_type(auth), "" | "none") && auth["disabled"] != true);
+        }
         let text = self.fields[tab].state.read(cx).value();
-        let enabled = |text: &str| from_lines(text).iter().filter(|p| !p.disabled).count();
-        let body = self.selected.and_then(|i| match &self.collection.nodes[i].kind {
-            Kind::Request(r) => Some(&r.body),
-            _ => None,
-        });
-        match (tab, body) {
-            (0, Some(Body::Multipart(parts))) => Content::count(parts.iter().filter(|p| !p.disabled).count()),
-            (0, Some(Body::File(_))) => Content::Some,
-            (0, Some(Body::Form(_))) | (1 | 2, _) => Content::count(enabled(&text)),
+        match (tab, self.request().map(|r| (&r.params, &r.body))) {
+            (BODY_TAB, Some((_, Body::Multipart(parts)))) => Content::count(parts.iter().filter(|p| !p.disabled).count()),
+            (BODY_TAB, Some((_, Body::File(path)))) => Content::present(!path.is_empty()),
+            (BODY_TAB, Some((_, Body::Form(form)))) => enabled(form),
+            (PARAMS_TAB, Some((params, _))) => enabled(params),
+            (HEADERS_TAB, _) => enabled(&from_lines(&text)),
             (ENV_TAB, _) => Content::present(!matches!(text.trim(), "" | "{}")),
             _ => Content::present(!text.trim().is_empty()),
         }
     }
 
-    fn request_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let locked = self.selected.and_then(|i| match &self.collection.nodes[i].kind {
-            Kind::Request(r) => match &r.body {
-                Body::Multipart(parts) => Some(format!("Corps multipart ({} champs) : envoyé tel quel, non modifiable ici.", parts.len())),
-                Body::File(path) => Some(format!("Corps envoyé depuis le fichier {path}.")),
-                _ => None,
-            },
-            _ => None,
-        });
-        let locked = match self.selected {
-            None if self.tab != ENV_TAB => Some("Choisis une requête dans la liste de gauche.".into()),
-            _ => locked.filter(|_| self.tab == 0),
+    fn editor(&self, field: usize) -> Div {
+        div().flex_1().min_h_0().child(Editor::new(&self.fields[field].state).h_full())
+    }
+
+    fn params_tab(&self, request: &Request, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        let preview = self.scope.borrow().url(request);
+        let url = SharedString::from(preview.clone().unwrap_or_default());
+        let (text, color) = match preview {
+            Ok(url) => (url, theme.foreground),
+            Err(error) => (error, theme.danger),
         };
-        let hint = matches!(self.tab, 1 | 2).then_some("Une ligne par entrée : « nom: valeur ». « # » en début de ligne la désactive.");
+        let importable = edit::split_query(&request.url, request.encode_url).is_some_and(|(_, params)| !params.is_empty());
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .gap_2()
+            .child(
+                v_flex()
+                    .flex_none()
+                    .gap_1()
+                    .p_2()
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        h_flex()
+                            .h(px(20.))
+                            .justify_between()
+                            .child(div().text_xs().text_color(theme.muted_foreground).child("Aperçu de l'URL"))
+                            .when(!url.is_empty(), |el| el.child(Clipboard::new("copy-url").value(url).tooltip("Copier l'URL"))),
+                    )
+                    .child(
+                        div()
+                            .id("url-preview")
+                            .max_h(px(90.))
+                            .overflow_y_scroll()
+                            .text_sm()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(color)
+                            .child(text),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap_2()
+                    .child(
+                        Button::new("import-query").small().label("Importer depuis l'URL").disabled(!importable)
+                            .tooltip("Déplace les paramètres écrits dans l'URL vers cette liste")
+                            .on_click(cx.listener(|this, _, window, cx| this.import_query(window, cx))),
+                    )
+                    .child(
+                        Button::new("bulk").small().label(if self.bulk { "Édition en tableau" } else { "Édition en bloc" }).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.bulk = !this.bulk;
+                                this.load_params(window, cx);
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+            )
+            .map(|el| match self.bulk {
+                true => el.child(line_hint(cx)).child(self.editor(PARAMS_TAB)),
+                false => el.child(div().flex_1().min_h_0().child(self.params.clone())),
+            })
+    }
+
+    fn body_tab(&self, request: &Request, cx: &mut Context<Self>) -> Div {
+        let kind = BodyType::of(request);
+        let view = cx.entity();
+        let menu = Button::new("body-type").small().label(kind.label()).dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
+            for (group, types) in BODY_TYPES {
+                menu = menu.label(group);
+                for choice in types {
+                    let view = view.clone();
+                    menu = menu.item(PopupMenuItem::new(choice.label()).checked(*choice == kind).on_click(move |_, window, cx| {
+                        view.update(cx, |this, cx| this.change_body_type(*choice, window, cx));
+                    }));
+                }
+            }
+            menu
+        });
+        let muted = cx.theme().muted_foreground;
+        let pane = v_flex().flex_1().min_h_0().gap_2().child(h_flex().flex_none().child(menu));
+        match &request.body {
+            Body::Form(_) | Body::Multipart(_) => pane.child(div().flex_1().min_h_0().child(self.form.clone())),
+            Body::File(_) => pane.child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(input::view(&self.body_file, &self.scope).small()))
+                    .child(
+                        Button::new("choose-body").small().label("Choisir…")
+                            .on_click(cx.listener(|this, _, window, cx| this.choose_body_file(window, cx))),
+                    ),
+            ),
+            Body::None if kind == BodyType::None => {
+                pane.child(div().text_sm().text_color(muted).child("Cette requête n'envoie pas de corps."))
+            }
+            _ if self.graphql => pane
+                .child(self.editor(BODY_TAB))
+                .child(div().text_xs().text_color(muted).child("Variables (JSON)"))
+                .child(self.editor(VARIABLES).max_h(px(200.))),
+            _ => pane.child(self.editor(BODY_TAB)),
+        }
+    }
+
+    fn auth_tab(&self, index: usize, cx: &mut Context<Self>) -> Div {
+        let auth = self.auth();
+        let id = edit::auth_type(auth).to_owned();
+        let view = cx.entity();
+        let menu = Button::new("auth-type").small().label(edit::auth_label(&id)).dropdown_caret(true).dropdown_menu({
+            let id = id.clone();
+            move |mut menu, _, _| {
+                let types: Vec<&str> = AUTH_TYPES.iter().map(|t| t.id).collect();
+                for (group, choices) in [("Types d'authentification", &types[..]), ("Autre", &["", "none"][..])] {
+                    menu = menu.label(group);
+                    for choice in choices {
+                        let (view, choice) = (view.clone(), *choice);
+                        menu = menu.item(PopupMenuItem::new(edit::auth_label(choice)).checked(choice == id).on_click(
+                            move |_, window, cx| view.update(cx, |this, cx| this.change_auth_type(choice, window, cx)),
+                        ));
+                    }
+                }
+                menu
+            }
+        });
+        let muted = cx.theme().muted_foreground;
+        let own = !matches!(id.as_str(), "" | "none");
+        let disabled = auth["disabled"] == true;
+        let note = match id.as_str() {
+            "none" => Some("Aucune authentification n'est envoyée, même si un parent en définit une.".to_owned()),
+            "" => Some(self.inherited(index)),
+            _ if disabled => Some(format!("Désactivée. {}", self.inherited(index))),
+            _ if !AUTH_TYPES.iter().any(|t| t.id == id) => {
+                Some("Ce type est conservé dans le fichier, mais l'envoi échouera.".to_owned())
+            }
+            _ => None,
+        };
+        let line = |label: &'static str| {
+            h_flex().w_full().max_w(px(560.)).gap_2().child(div().flex_none().w(px(110.)).text_sm().text_color(muted).child(label))
+        };
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .gap_2()
+            .child(h_flex().flex_none().gap_3().child(menu).when(own, |el| {
+                el.child(
+                    Checkbox::new("auth-enabled").label("Activée").checked(!disabled)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| this.edit_auth("disabled", json!(!*on), cx))),
+                )
+            }))
+            .children(self.auth_fields.iter().map(|field| {
+                let input = input::view(&field.state, &self.scope).small();
+                line(field.label).child(div().flex_1().min_w_0().child(if field.masked { input.mask_toggle() } else { input }))
+            }))
+            .when(id == "apikey", |el| {
+                let place = auth["addTo"].as_str().unwrap_or("header").to_owned();
+                let label = KEY_PLACES.iter().find(|(p, _)| *p == place).map_or(place.clone(), |(_, label)| (*label).into());
+                let view = cx.entity();
+                el.child(line("Ajouter à").child(Button::new("key-place").small().label(label).dropdown_caret(true).dropdown_menu(
+                    move |mut menu, _, _| {
+                        for (value, label) in KEY_PLACES {
+                            let view = view.clone();
+                            menu = menu.item(PopupMenuItem::new(label).checked(value == place).on_click(move |_, _, cx| {
+                                view.update(cx, |this, cx| this.edit_auth("addTo", json!(value), cx));
+                            }));
+                        }
+                        menu
+                    },
+                )))
+            })
+            .when_some(note, |el, note| el.child(div().text_sm().text_color(muted).child(note)))
+    }
+
+    /// Phrase décrivant l'authentification reçue du parent.
+    fn inherited(&self, index: usize) -> String {
+        match edit::inherited_auth(&self.collection, index) {
+            Some((_, "none")) | None => "Aucun parent ne définit d'authentification.".into(),
+            Some((name, id)) => format!("« {name} » fournit l'authentification : {}.", edit::auth_label(id)),
+        }
+    }
+
+    fn request_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = match (self.tab, self.selected, self.request()) {
+            (ENV_TAB, ..) => self.editor(ENV_TAB),
+            (PARAMS_TAB, _, Some(request)) => self.params_tab(request, cx),
+            (BODY_TAB, _, Some(request)) => self.body_tab(request, cx),
+            (AUTH_TAB, Some(index), _) => self.auth_tab(index, cx),
+            (HEADERS_TAB, Some(_), _) => v_flex().flex_1().min_h_0().gap_2().child(line_hint(cx)).child(self.editor(HEADERS_TAB)),
+            (tab, Some(_), _) => self.editor(tab),
+            (_, None, _) => div().flex_1().text_sm().child("Choisis une requête dans la liste de gauche."),
+        };
         v_flex()
             .size_full()
             .gap_2()
@@ -924,20 +1334,7 @@ impl LiteApp {
                     .gap_2()
                     .child(div().w(px(110.)).child(Select::new(&self.method).disabled(self.selected.is_none())))
                     .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&self.url)
-                                .disabled(self.selected.is_none())
-                                .token({
-                                    let scope = self.scope.clone();
-                                    move |token, _, _| look::variable_pill(token, &scope)
-                                })
-                                .on_token_click({
-                                    let view = cx.entity();
-                                    move |event, window, cx| {
-                                        view.update(cx, |this, cx| this.edit_variable(event.range(), window, cx));
-                                    }
-                                }),
-                        ),
+                        div().flex_1().min_w_0().child(input::view(&self.url, &self.scope).disabled(self.selected.is_none())),
                     )
                     .child(
                         Button::new("send").primary().label("Envoyer").loading(self.sending)
@@ -946,22 +1343,16 @@ impl LiteApp {
                     ),
             )
             .child(
-                TabBar::new("request-tabs").underline().small().menu(true).selected_index(self.tab)
-                    .children(TABS.iter().enumerate().map(|(i, t)| {
-                        Tab::new().label(*t).when_some(self.content(i, cx).badge(cx), |tab, badge| tab.suffix(badge))
+                TabBar::new("request-tabs").underline().small().menu(true).selected_index(TABS.iter().position(|(tab, _)| *tab == self.tab).unwrap_or(0))
+                    .children(TABS.iter().map(|(tab, label)| {
+                        Tab::new().label(*label).when_some(self.content(*tab, cx).badge(cx), |tab, badge| tab.suffix(badge))
                     }))
                     .on_click(cx.listener(|this, index: &usize, _, cx| {
-                        this.tab = *index;
+                        this.tab = TABS[*index].0;
                         cx.notify();
                     })),
             )
-            .when_some(hint, |el, hint| {
-                el.child(div().text_xs().text_color(cx.theme().muted_foreground).child(hint))
-            })
-            .child(match locked {
-                Some(text) => div().flex_1().text_sm().child(text),
-                None => div().flex_1().min_h_0().child(Editor::new(&self.fields[self.tab].state).h_full()),
-            })
+            .child(content)
     }
 
     fn response_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {

@@ -1,4 +1,5 @@
 //! Cœur du client, sans dépendance à l'interface : import, variables, scripts et HTTP.
+pub mod edit;
 pub mod http;
 pub mod model;
 pub mod pipeline;

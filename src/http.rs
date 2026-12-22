@@ -31,6 +31,19 @@ pub fn append_query(url: &str, query: &str) -> String {
     format!("{url}{glue}{query}{}", fragment.map(|f| format!("#{f}")).unwrap_or_default())
 }
 
+/// Ajoute `http://` au besoin, encode les caractères interdits et retire le fragment.
+pub fn complete_url(url: &str) -> Result<String> {
+    let mut url = url.trim().to_owned();
+    if url.is_empty() {
+        bail!("l'URL est vide");
+    }
+    if !url.contains("://") {
+        url.insert_str(0, "http://");
+    }
+    let url = utf8_percent_encode(&url, UNSAFE).to_string();
+    Ok(url.split('#').next().unwrap_or_default().to_owned())
+}
+
 /// Requête entièrement rendue, prête à partir.
 #[derive(Clone, Debug, Default)]
 pub struct Prepared {
@@ -93,9 +106,17 @@ impl Prepared {
                 let prefix = if prefix.is_empty() { "Bearer" } else { prefix.trim() };
                 self.header("Authorization", format!("{prefix} {}", field("token")));
             }
+            "apikey" if field("key").trim().is_empty() => bail!("authentification : le nom de la clé d'API est vide"),
             "apikey" => match auth["addTo"].as_str().unwrap_or("header") {
                 "header" => self.header(&field("key"), field("value")),
                 "queryParams" => self.url = append_query(&self.url, &form([(&*field("key"), &*field("value"))])),
+                "cookie" => {
+                    let cookie = format!("{}={}", field("key"), field("value"));
+                    match self.headers.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case("cookie")) {
+                        Some((_, value)) => *value += &format!("; {cookie}"),
+                        None => self.header("Cookie", cookie),
+                    }
+                }
                 other => bail!("clé d'API dans « {other} » non prise en charge"),
             },
             other => bail!("authentification « {other} » non prise en charge par ce prototype"),
@@ -157,17 +178,9 @@ impl Default for Client {
 
 impl Client {
     pub fn send(&self, p: &Prepared) -> Result<Response> {
-        let mut url = p.url.trim().to_owned();
-        if url.is_empty() {
-            bail!("l'URL est vide");
-        }
-        if !url.contains("://") {
-            url.insert_str(0, "http://");
-        }
-        let url = utf8_percent_encode(&url, UNSAFE).to_string();
-        let url = url.split('#').next().unwrap_or_default();
+        let url = complete_url(&p.url)?;
         let method = Method::from_bytes(p.method.as_bytes()).map_err(|_| anyhow!("méthode invalide : {}", p.method))?;
-        let mut request = Request::builder().method(method).uri(url);
+        let mut request = Request::builder().method(method).uri(&url);
         for (name, value) in &p.headers {
             let key = HeaderName::from_bytes(name.trim().as_bytes()).map_err(|_| anyhow!("en-tête invalide : {name}"))?;
             let value = HeaderValue::from_bytes(value.as_bytes()).map_err(|_| anyhow!("valeur invalide pour {name}"))?;

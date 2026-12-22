@@ -344,3 +344,132 @@ fn preferences_survive_a_restart() {
     assert!(Preferences::load(&path).is_err());
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+#[test]
+fn url_query_is_imported_as_parameters() {
+    use insomnia_lite::{edit::split_query, vars::Scope};
+    let split = |url: &str, decode| {
+        split_query(url, decode).map(|(url, p)| (url, p.into_iter().map(|p| (p.name, p.value)).collect::<Vec<_>>()))
+    };
+    let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    assert_eq!(split("http://h/a", true), None);
+    assert_eq!(
+        split("{{ _.a ? 'x&y' }}/p?q=a%20b+c&&flag&t={{ _.x + '%20=' }}&bad=%FF#frag", true),
+        Some(("{{ _.a ? 'x&y' }}/p#frag".into(), vec![pair("q", "a b c"), pair("flag", ""), pair("t", "{{ _.x + '%20=' }}"), pair("bad", "%FF")]))
+    );
+    assert_eq!(split("h?q=a%20b", false), Some(("h".into(), vec![pair("q", "a%20b")])));
+
+    let c = collection("environments: { name: B, data: { h: example.com } }
+collection:
+  - { name: r, method: GET, url: '{{ _.h }}/a b/:id#f', pathParameters: [{ name: id, value: 1/2 }], parameters: [{ name: q, value: é }] }
+  - { name: bad, method: GET, url: '{{ _.nope }}' }
+");
+    let preview = |i: usize| match &c.nodes[i].kind {
+        Kind::Request(r) => Scope::new(&c, Some(i), 0, None).url(r),
+        _ => panic!(),
+    };
+    assert_eq!(preview(0).unwrap(), "http://example.com/a%20b/1%2F2?q=%C3%A9");
+    assert!(preview(1).unwrap_err().contains("introuvable"));
+}
+
+#[test]
+fn body_type_changes_are_sent_and_saved() {
+    use insomnia_lite::{edit::{BodyType, body_type_erases, graphql_body, graphql_parts, set_body_type}, model::{Body, FormPart, Request}, save::updated};
+    let source = "type: collection.insomnia.rest/5.0
+collection:
+  - name: r
+    method: POST
+    url: HOST/echo
+    headers: [{ name: content-type, value: application/json }]
+    body: { mimeType: application/json, text: '{}' }
+  - name: f
+    method: POST
+    url: HOST/echo
+    body: { mimeType: application/x-www-form-urlencoded, params: [{ name: a, value: '1', description: note }] }
+".replace("HOST", &server());
+    let mut c = Collection::parse(&source).unwrap();
+    fn request(c: &mut Collection, i: usize) -> &mut Request {
+        match &mut c.nodes[i].kind { Kind::Request(r) => r, _ => panic!() }
+    }
+    let saved = |c: &Collection| {
+        let text = updated(&source, c).unwrap();
+        assert_eq!(Collection::parse(&text).unwrap().nodes, c.nodes);
+        serde_yaml_ng::from_str::<Value>(&text).unwrap()["collection"].clone()
+    };
+    let send = |c: &Collection, i| echo(&pipeline::run(c, i, 0, &Client::default()));
+    assert_eq!(BodyType::of(request(&mut c, 0)), BodyType::Json);
+
+    // D'un texte à l'autre le contenu est gardé, l'en-tête suit.
+    assert!(!body_type_erases(request(&mut c, 0), BodyType::Xml) && body_type_erases(request(&mut c, 0), BodyType::Form));
+    set_body_type(&mut c.nodes[0], BodyType::Xml);
+    let e = send(&c, 0);
+    assert_eq!((&e["body"], &e["headers"]["content-type"]), (&json!("{}"), &json!("application/xml")));
+    assert_eq!(saved(&c)[0]["body"], json!({ "mimeType": "application/xml", "text": "{}" }));
+
+    set_body_type(&mut c.nodes[0], BodyType::GraphQl);
+    let body = graphql_body(r#"{"query":"","operationName":"x"}"#, "{ me }", r#"{"n":1}"#).unwrap();
+    assert_eq!(graphql_parts(&body).unwrap(), ("{ me }".into(), "{\n  \"n\": 1\n}".into()));
+    assert!(graphql_body(&body, "", "[").is_err());
+    request(&mut c, 0).body = Body::Text(body);
+    let e = send(&c, 0);
+    assert_eq!(e["headers"]["content-type"], "application/json");
+    assert_eq!(e["body"], r#"{"query":"{ me }","operationName":"x","variables":{"n":1}}"#);
+
+    set_body_type(&mut c.nodes[0], BodyType::File);
+    assert_eq!(saved(&c)[0]["body"], json!({ "mimeType": "application/octet-stream", "fileName": "" }));
+    assert!(pipeline::run(&c, 0, 0, &Client::default()).error.unwrap().contains("aucun fichier"));
+
+    set_body_type(&mut c.nodes[0], BodyType::None);
+    assert!(c.nodes[0].headers.is_empty() && saved(&c)[0].get("body").is_none());
+
+    // Un formulaire garde ses champs, y compris ceux que l'application ne connaît pas.
+    set_body_type(&mut c.nodes[1], BodyType::Multipart);
+    let path = std::env::temp_dir().join(format!("insomnia-lite-part-{}.txt", std::process::id()));
+    std::fs::write(&path, "contenu").unwrap();
+    let Body::Multipart(parts) = &mut request(&mut c, 1).body else { panic!() };
+    parts.push(FormPart { name: "doc".into(), file: Some(path.display().to_string()), ..Default::default() });
+    let e = send(&c, 1);
+    assert!(e["body"].as_str().unwrap().contains("contenu"));
+    assert!(e["headers"]["content-type"].as_str().unwrap().starts_with("multipart/form-data; boundary="));
+    let params = &saved(&c)[1]["body"]["params"];
+    assert_eq!((&params[0]["description"], &params[1]["type"]), (&json!("note"), &json!("file")));
+    assert!(body_type_erases(request(&mut c, 1), BodyType::Form));
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn authentication_changes_are_sent_and_saved() {
+    use insomnia_lite::{edit::{inherited_auth, new_auth}, save::updated};
+    let source = "type: collection.insomnia.rest/5.0
+name: C
+collection:
+  - name: F
+    meta: { id: fld_1 }
+    authentication: { type: bearer, token: parent }
+    children: [{ name: r, method: GET, url: HOST/echo, authentication: { type: basic, username: u, custom: 1 } }]
+".replace("HOST", &server());
+    let mut c = Collection::parse(&source).unwrap();
+    let r = find(&c, "r");
+    let send = |c: &Collection| echo(&pipeline::run(c, r, 0, &Client::default()))["headers"].clone();
+    let saved = |c: &Collection| {
+        let doc: Value = serde_yaml_ng::from_str(&updated(&source, c).unwrap()).unwrap();
+        doc["collection"][0]["children"][0].clone()
+    };
+    c.nodes[r].auth["password"] = json!("p");
+    assert_eq!(saved(&c)["authentication"], json!({ "type": "basic", "username": "u", "custom": 1, "password": "p" }));
+    assert_eq!(send(&c)["authorization"], "Basic dTpw");
+
+    c.nodes[r].auth = new_auth("");
+    assert_eq!(inherited_auth(&c, r), Some(("F", "bearer")));
+    assert_eq!(send(&c)["authorization"], "Bearer parent");
+    assert!(saved(&c).get("authentication").is_none());
+
+    c.nodes[r].auth = new_auth("none");
+    assert!(send(&c).get("authorization").is_none());
+
+    c.nodes[r].auth = new_auth("apikey");
+    for (key, value) in [("key", "k"), ("value", "v"), ("addTo", "cookie")] {
+        c.nodes[r].auth[key] = json!(value);
+    }
+    assert_eq!(send(&c)["cookie"], "k=v");
+}

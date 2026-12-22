@@ -1,5 +1,6 @@
 //! Déroulé d'un envoi : scripts pré-requête, rendu, HTTP, scripts post-réponse.
 use crate::{
+    edit,
     http::{self, Client, Prepared, Response},
     model::{Body, Collection, Kind, Node, Pair, Request, Vars},
     render::Renderer,
@@ -204,26 +205,10 @@ impl Run<'_> {
             .chain([&self.locals]);
         let vars = Renderer::new(layers);
         let r = &self.request;
-        let pairs = |list: &[Pair]| -> Result<Vec<(String, String)>> {
-            list.iter()
-                .filter(|p| !p.disabled && !p.name.trim().is_empty())
-                .map(|p| Ok((vars.text(&p.name)?, vars.text(&p.value)?)))
-                .collect()
-        };
-
-        let mut url = vars.text(&r.url).context("URL")?;
-        for (name, value) in pairs(&r.path_params).context("paramètres de chemin")? {
-            url = replace_path_param(&url, &name, &http::encode(&value));
-        }
-        let params = pairs(&r.params).context("paramètres")?;
-        let query = if r.encode_url {
-            http::form(params.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        } else {
-            params.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&")
-        };
+        let pairs = |list: &[Pair]| rendered(list, &vars);
         let mut out = Prepared {
             method: r.method.clone(),
-            url: http::append_query(&url, &query),
+            url: url(r, &vars)?,
             no_redirect: r.follow_redirects == Some(false),
             ..Default::default()
         };
@@ -237,7 +222,7 @@ impl Run<'_> {
         }
 
         let body_vars = |s: &str| if r.render_body { vars.text(s) } else { Ok(s.to_owned()) };
-        let mut mime = r.body_mime.clone();
+        let mut mime = edit::content_type(r.body_mime.as_deref()).map(str::to_owned);
         out.body = match &r.body {
             Body::None => None,
             Body::Text(t) if t.is_empty() => None,
@@ -246,6 +231,7 @@ impl Run<'_> {
                 let f = pairs(f).context("corps")?;
                 Some(http::form(f.iter().map(|(k, v)| (k.as_str(), v.as_str()))).into_bytes())
             }
+            Body::File(path) if path.is_empty() => bail!("corps : aucun fichier choisi"),
             Body::File(path) => {
                 let path = vars.text(path)?;
                 Some(std::fs::read(&path).with_context(|| format!("lecture de {path}"))?)
@@ -287,12 +273,40 @@ impl Run<'_> {
         let auth = std::iter::once(&self.node.auth)
             .chain(folders)
             .chain([&self.collection.auth])
-            .find(|a| a["type"].as_str().is_some_and(|t| !t.is_empty()) && a["disabled"] != true);
+            .find(|a| is_active(a));
         if let Some(auth) = auth {
             out.authenticate(&vars.value(auth).context("authentification")?)?;
         }
         Ok(out)
     }
+}
+
+/// Vrai si l'authentification s'applique ; sinon celle du parent est utilisée.
+pub(crate) fn is_active(auth: &Value) -> bool {
+    auth["type"].as_str().is_some_and(|t| !t.is_empty()) && auth["disabled"] != true
+}
+
+/// Entrées actives et nommées, variables remplacées.
+fn rendered(list: &[Pair], vars: &Renderer) -> Result<Vec<(String, String)>> {
+    list.iter()
+        .filter(|p| !p.disabled && !p.name.trim().is_empty())
+        .map(|p| Ok((vars.text(&p.name)?, vars.text(&p.value)?)))
+        .collect()
+}
+
+/// URL de la requête avec ses paramètres.
+pub(crate) fn url(r: &Request, vars: &Renderer) -> Result<String> {
+    let mut url = vars.text(&r.url).context("URL")?;
+    for (name, value) in rendered(&r.path_params, vars).context("paramètres de chemin")? {
+        url = replace_path_param(&url, &name, &http::encode(&value));
+    }
+    let params = rendered(&r.params, vars).context("paramètres")?;
+    let query = if r.encode_url {
+        http::form(params.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+    } else {
+        params.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&")
+    };
+    Ok(http::append_query(&url, &query))
 }
 
 /// Remplace le segment `:nom` du chemin.

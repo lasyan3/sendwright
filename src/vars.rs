@@ -1,6 +1,8 @@
 //! Variables visibles depuis une requête, pour l'affichage : valeur et provenance de chaque `{{ … }}`.
 use crate::{
-    model::{Collection, Kind, Vars},
+    http,
+    model::{Collection, Kind, Request, Vars},
+    pipeline,
     render::Renderer,
 };
 use std::ops::Range;
@@ -78,6 +80,11 @@ impl Scope {
             }
         }
         Self { renderer: Renderer::new(layers.iter().map(|(_, vars)| vars)), layers }
+    }
+
+    /// URL qui serait appelée, hors scripts et authentification.
+    pub fn url(&self, request: &Request) -> Result<String, String> {
+        pipeline::url(request, &self.renderer).and_then(|url| http::complete_url(&url)).map_err(|e| format!("{e:#}"))
     }
 
     pub fn resolve(&self, tag: &str) -> Variable {

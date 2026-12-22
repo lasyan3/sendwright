@@ -1,6 +1,6 @@
 //! Enregistrement dans l'export d'origine : seules les valeurs modifiées changent,
 //! les champs inconnus du prototype sont conservés.
-use crate::model::{Body, Collection, Kind, Pair, Vars};
+use crate::model::{Body, Collection, FormPart, Kind, Pair, Request, Vars};
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
 use std::{
@@ -81,6 +81,13 @@ pub fn updated(source: &str, collection: &Collection) -> Result<String> {
         if old.headers != new.headers {
             set_pairs(item, "headers", &new.headers);
         }
+        if old.auth != new.auth {
+            // Sans ce champ, la requête hérite de son parent.
+            match &new.auth {
+                Value::Null => remove(item, "authentication"),
+                auth => item["authentication"] = auth.clone(),
+            }
+        }
         set_script(item, "preRequest", &old.scripts.pre, &new.scripts.pre);
         set_script(item, "afterResponse", &old.scripts.after, &new.scripts.after);
         match (&old.kind, &new.kind) {
@@ -95,15 +102,8 @@ pub fn updated(source: &str, collection: &Collection) -> Result<String> {
                 if a.params != b.params {
                     set_pairs(item, "parameters", &b.params);
                 }
-                if a.body != b.body {
-                    if !item["body"].is_object() {
-                        item["body"] = json!({});
-                    }
-                    match &b.body {
-                        Body::Text(text) => item["body"]["text"] = json!(text),
-                        Body::Form(pairs) => set_pairs(&mut item["body"], "params", pairs),
-                        Body::None | Body::Multipart(_) | Body::File(_) => {}
-                    }
+                if a.body != b.body || a.body_mime != b.body_mime {
+                    set_body(item, a, b);
                 }
             }
             _ => {}
@@ -128,6 +128,47 @@ fn locate<'a>(doc: &'a mut Value, collection: &Collection, index: usize) -> &'a 
         item = &mut item[list][collection.nodes[node].position];
     }
     item
+}
+
+fn remove(item: &mut Value, key: &str) {
+    if let Some(fields) = item.as_object_mut() {
+        fields.shift_remove(key);
+    }
+}
+
+fn set_body(item: &mut Value, old: &Request, new: &Request) {
+    if new.body == Body::None && new.body_mime.is_none() {
+        return remove(item, "body");
+    }
+    if !item["body"].is_object() {
+        item["body"] = json!({});
+    }
+    let body = &mut item["body"];
+    if old.body_mime != new.body_mime {
+        match &new.body_mime {
+            Some(mime) => body["mimeType"] = json!(mime),
+            None => remove(body, "mimeType"),
+        }
+    }
+    // Un formulaire garde ses champs annexes en passant d'un type à l'autre.
+    let used = match &new.body {
+        Body::Text(_) => "text",
+        Body::Form(_) | Body::Multipart(_) => "params",
+        Body::File(_) => "fileName",
+        Body::None => "",
+    };
+    if std::mem::discriminant(&old.body) != std::mem::discriminant(&new.body) {
+        for key in ["text", "params", "fileName"].into_iter().filter(|k| *k != used) {
+            remove(body, key);
+        }
+    }
+    match &new.body {
+        Body::Text(text) => body["text"] = json!(text),
+        Body::Form(pairs) => set_pairs(body, "params", pairs),
+        Body::Multipart(parts) => set_parts(body, parts),
+        Body::File(path) => body["fileName"] = json!(path),
+        Body::None => {}
+    }
 }
 
 fn touch(item: &mut Value, now: u64) {
@@ -156,15 +197,34 @@ fn set_script(item: &mut Value, key: &str, old: &str, new: &str) {
 /// Réécrit une liste en gardant les champs annexes (description, identifiant) des entrées de même nom.
 fn set_pairs(item: &mut Value, key: &str, pairs: &[Pair]) {
     let mut old: Vec<Value> = item[key].as_array().cloned().unwrap_or_default();
-    let list = pairs.iter().map(|p| {
-        let found = old.iter().position(|o| o["name"] == json!(p.name));
-        let mut entry = found.map_or_else(|| Value::Object(Map::new()), |i| old.remove(i));
-        entry["name"] = json!(p.name);
-        entry["value"] = json!(p.value);
-        if p.disabled || !entry["disabled"].is_null() {
-            entry["disabled"] = json!(p.disabled);
+    item[key] = pairs.iter().map(|p| entry(&mut old, &p.name, &p.value, p.disabled)).collect();
+}
+
+fn set_parts(item: &mut Value, parts: &[FormPart]) {
+    let mut old: Vec<Value> = item["params"].as_array().cloned().unwrap_or_default();
+    let list = parts.iter().map(|p| {
+        let mut entry = entry(&mut old, &p.name, &p.value, p.disabled);
+        match &p.file {
+            Some(path) => {
+                entry["type"] = json!("file");
+                entry["fileName"] = json!(path);
+            }
+            None if entry["type"] == "file" => entry["type"] = json!("text"),
+            None => {}
         }
         entry
     });
-    item[key] = list.collect();
+    item["params"] = list.collect();
+}
+
+/// Entrée d'une liste, reprise de l'ancienne entrée de même nom s'il y en a une.
+fn entry(old: &mut Vec<Value>, name: &str, value: &str, disabled: bool) -> Value {
+    let found = old.iter().position(|o| o["name"] == json!(name));
+    let mut entry = found.map_or_else(|| Value::Object(Map::new()), |i| old.remove(i));
+    entry["name"] = json!(name);
+    entry["value"] = json!(value);
+    if disabled || !entry["disabled"].is_null() {
+        entry["disabled"] = json!(disabled);
+    }
+    entry
 }

@@ -136,6 +136,8 @@ fn body(v: &Value) -> (Option<String>, Body) {
                 })
                 .collect(),
         ),
+        // Fichier pas encore choisi.
+        Some("application/octet-stream") if b["fileName"].is_string() => Body::File(text(b, "fileName")),
         _ if b["fileName"].as_str().is_some_and(|f| !f.is_empty()) => Body::File(text(b, "fileName")),
         _ => match b["text"].as_str() {
             Some(t) => Body::Text(t.to_owned()),
