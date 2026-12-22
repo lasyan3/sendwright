@@ -10,6 +10,8 @@ use gpui_kit::component::{
         Editor, EditorState, InlineToken, Input, InputContent, InputEvent, InputState, RangeDecoration,
         RangeDecorationCollection, RangeDecorationStyle, TextDecoration, TextDecorationCollection,
     },
+    popover::Popover,
+    radio::{Radio, RadioGroup},
     resizable::{h_resizable, resizable_panel},
     select::{Select, SelectEvent, SelectState},
     tab::{Tab, TabBar},
@@ -22,6 +24,7 @@ use insomnia_lite::{
     http::Client,
     model::{Body, Collection, Kind, Pair},
     pipeline::{self, Outcome},
+    prefs::{self, Preferences, TabLayout},
     save::Document,
     vars::{Scope, tags},
 };
@@ -34,7 +37,7 @@ use std::{
     sync::Arc,
 };
 
-actions!(insomnia_lite, [Send, Open, Save, CloseTab]);
+actions!(insomnia_lite, [Send, Open, Save, CloseTab, EditPreferences]);
 
 const METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 const TABS: [&str; 6] = ["Corps", "Paramètres", "En-têtes", "Script avant", "Script après", "Env."];
@@ -124,6 +127,9 @@ struct LiteApp {
     response: Entity<EditorState>,
     scope: SharedScope,
     icon: Arc<Image>,
+    prefs: Preferences,
+    prefs_open: bool,
+    opened_scroll: ScrollHandle,
     /// Focus par défaut : sans lui, les raccourcis attendent un clic dans un champ.
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -236,6 +242,11 @@ impl LiteApp {
             })
             .unwrap_or(true)
         });
+        let (prefs, prefs_error) = match prefs::default_path().map(|path| Preferences::load(&path)) {
+            Some(Err(e)) => (Preferences::default(), Some(format!("Préférences ignorées : {e:#}"))),
+            Some(Ok(prefs)) => (prefs, None),
+            None => (Preferences::default(), None),
+        };
         let mut this = Self {
             client: Client::default(),
             collection: Collection::default(),
@@ -259,6 +270,9 @@ impl LiteApp {
             response,
             scope,
             icon: look::app_icon(),
+            prefs,
+            prefs_open: false,
+            opened_scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
@@ -267,7 +281,30 @@ impl LiteApp {
             Some(path) => this.load(path, window, cx),
             None => this.message = Some("Ouvre un export Insomnia v5 (.yaml) pour commencer.".into()),
         }
+        if let Some(error) = prefs_error {
+            this.message = Some(error.into());
+        }
         this
+    }
+
+    fn set_tab_layout(&mut self, tabs: TabLayout, cx: &mut Context<Self>) {
+        self.prefs.tabs = tabs;
+        self.show_opened_tab();
+        let saved = match prefs::default_path() {
+            Some(path) => self.prefs.save(&path),
+            None => Err(anyhow::anyhow!("dossier de l'utilisateur introuvable")),
+        };
+        if let Err(e) = saved {
+            self.message = Some(format!("Préférences non enregistrées : {e:#}").into());
+        }
+        cx.notify();
+    }
+
+    /// Fait défiler les requêtes ouvertes jusqu'à celle affichée.
+    fn show_opened_tab(&self) {
+        if let Some(position) = self.opened.iter().position(|i| Some(*i) == self.selected) {
+            self.opened_scroll.scroll_to_item(position);
+        }
     }
 
     fn set_dirty(&mut self, dirty: bool, cx: &mut Context<Self>) {
@@ -569,6 +606,7 @@ impl LiteApp {
         if !self.opened.contains(&index) {
             self.opened.push(index);
         }
+        self.show_opened_tab();
         for (field, text) in self.fields.iter_mut().zip(texts) {
             field.load(text, window, cx);
         }
@@ -679,7 +717,8 @@ impl LiteApp {
                 h_flex()
                     .gap_2()
                     .child(img(self.icon.clone()).flex_none().size(px(22.)))
-                    .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).truncate().child(self.collection.name.clone())),
+                    .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).truncate().child(self.collection.name.clone()))
+                    .child(self.preferences(cx)),
             )
             .child(
                 h_flex()
@@ -712,6 +751,38 @@ impl LiteApp {
                 .min_h_0()
                 .w_full(),
             )
+    }
+
+    /// Bouton des préférences et son panneau.
+    fn preferences(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        const LAYOUTS: [TabLayout; 2] = [TabLayout::Vertical, TabLayout::Horizontal];
+        let view = cx.entity();
+        let selected = LAYOUTS.iter().position(|l| *l == self.prefs.tabs);
+        Popover::new("preferences")
+            .open(self.prefs_open)
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.prefs_open = *open;
+                cx.notify();
+            }))
+            .trigger(Button::new("edit-preferences").ghost().small().icon(IconName::Settings).tooltip("Préférences (Ctrl+,)"))
+            .content(move |_, _, cx| {
+                let view = view.clone();
+                v_flex()
+                    .w(px(250.))
+                    .gap_2()
+                    .text_sm()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Préférences"))
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Requêtes ouvertes"))
+                    .child(
+                        RadioGroup::vertical("tab-layout")
+                            .selected_index(selected)
+                            .child(Radio::new("vertical").label("Onglets verticaux, à droite"))
+                            .child(Radio::new("horizontal").label("Onglets horizontaux, en haut"))
+                            .on_change(move |index, _, cx| {
+                                view.update(cx, |this, cx| this.set_tab_layout(LAYOUTS[*index], cx));
+                            }),
+                    )
+            })
     }
 
     fn row(&self, row: usize, cx: &mut Context<Self>) -> impl IntoElement {
@@ -751,10 +822,17 @@ impl LiteApp {
             .on_click(cx.listener(move |this, _, window, cx| this.click_row(index, window, cx)))
     }
 
-    /// Requêtes ouvertes, en onglets verticaux.
+    /// Requêtes ouvertes, en onglets verticaux ou horizontaux.
     fn opened_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tabs: Vec<_> = self.opened.iter().map(|index| self.opened_tab(*index, cx).into_any_element()).collect();
-        v_flex().id("opened").size_full().overflow_y_scroll().children(tabs)
+        let pane = div().id("opened").flex().track_scroll(&self.opened_scroll).children(tabs);
+        match self.prefs.tabs {
+            TabLayout::Vertical => pane.flex_col().size_full().overflow_y_scroll(),
+            // La molette fait aussi défiler les onglets horizontaux.
+            TabLayout::Horizontal => {
+                pane.flex_none().w_full().h(px(35.)).border_b_1().border_color(cx.theme().border).overflow_x_scroll()
+            }
+        }
     }
 
     fn opened_tab(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
@@ -774,22 +852,23 @@ impl LiteApp {
             .id(("opened", index))
             .group(group.clone())
             .flex_none()
-            .w_full()
             .h(px(34.))
             .pl_2()
             .pr_1()
             .gap_2()
             .text_sm()
             .cursor_pointer()
-            .border_l_2()
-            .border_b_1()
             .border_color(theme.border)
+            .map(|el| match self.prefs.tabs {
+                TabLayout::Vertical => el.w_full().border_l_2().border_b_1(),
+                TabLayout::Horizontal => el.min_w(px(120.)).max_w(px(260.)).border_r_1(),
+            })
             .map(|el| match selected {
                 true => el.bg(theme.accent),
                 false => el.text_color(theme.muted_foreground).hover(move |s| s.bg(hover)),
             })
             .child(look::method_tag(method))
-            .child(div().flex_1().min_w_0().truncate().child(node.name.clone()))
+            .child(div().flex_auto().min_w_0().truncate().child(node.name.clone()))
             .child(
                 div().when(!selected, |el| el.invisible().group_hover(group, |s| s.visible())).child(
                     Button::new(("close", index)).ghost().xsmall().icon(IconName::Close).disabled(self.sending).on_click(
@@ -974,6 +1053,26 @@ impl LiteApp {
 
 impl Render for LiteApp {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let sidebar = resizable_panel().size(px(260.)).child(self.sidebar(cx));
+        let request = resizable_panel().child(self.request_pane(cx));
+        let response = resizable_panel().child(self.response_pane(cx));
+        let opened = self.opened_pane(cx);
+        // Un identifiant par disposition : les largeurs réglées dans l'une ne s'appliquent pas à l'autre.
+        let panes = match self.prefs.tabs {
+            TabLayout::Vertical => h_resizable("panes")
+                .child(sidebar)
+                .child(request)
+                .child(response)
+                .child(resizable_panel().size(px(190.)).child(opened)),
+            TabLayout::Horizontal => h_resizable("panes-under-tabs").child(sidebar).child(
+                resizable_panel().child(
+                    v_flex()
+                        .size_full()
+                        .child(opened)
+                        .child(div().flex_1().min_h_0().child(h_resizable("request-response").child(request).child(response))),
+                ),
+            ),
+        };
         v_flex()
             .size_full()
             .key_context("InsomniaLite")
@@ -988,18 +1087,14 @@ impl Render for LiteApp {
                     this.close_tab(index, window, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &EditPreferences, _, cx| {
+                this.prefs_open = !this.prefs_open;
+                cx.notify();
+            }))
             .when_some(self.message.clone(), |el, message| {
                 el.child(div().p_2().text_sm().text_color(cx.theme().warning).child(message))
             })
-            .child(
-                div().flex_1().min_h_0().child(
-                    h_resizable("panes")
-                        .child(resizable_panel().size(px(260.)).child(self.sidebar(cx)))
-                        .child(resizable_panel().child(self.request_pane(cx)))
-                        .child(resizable_panel().child(self.response_pane(cx)))
-                        .child(resizable_panel().size(px(190.)).child(self.opened_pane(cx))),
-                ),
-            )
+            .child(div().flex_1().min_h_0().child(panes))
     }
 }
 
@@ -1012,6 +1107,7 @@ fn main() {
             KeyBinding::new("ctrl-o", Open, None),
             KeyBinding::new("ctrl-s", Save, None),
             KeyBinding::new("ctrl-w", CloseTab, None),
+            KeyBinding::new("ctrl-,", EditPreferences, None),
         ]);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

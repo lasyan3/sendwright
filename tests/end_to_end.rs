@@ -3,6 +3,7 @@ use insomnia_lite::{
     http::Client,
     model::{Collection, Kind},
     pipeline::{self, Outcome},
+    prefs::{Preferences, TabLayout},
 };
 use serde_json::{Value, json};
 use std::{
@@ -318,4 +319,28 @@ collection:
     assert_eq!(show(None, 0, None, "{{ _['list'].a }}").2.unwrap(), "environnement de base");
     let missing = show(None, 0, None, "{{ _.nope }}");
     assert!(missing.1.unwrap_err().contains("introuvable") && missing.2.is_none());
+}
+
+#[test]
+fn preferences_survive_a_restart() {
+    let folder = std::env::temp_dir().join(format!("insomnia-lite-prefs-{}", std::process::id()));
+    let path = folder.join("preferences.json");
+    let mut prefs = Preferences::load(&path).unwrap();
+    assert_eq!(prefs.tabs, TabLayout::Vertical);
+
+    prefs.tabs = TabLayout::Horizontal;
+    prefs.save(&path).unwrap();
+    assert_eq!(Preferences::load(&path).unwrap().tabs, TabLayout::Horizontal);
+
+    // Un champ d'une autre version est conservé.
+    std::fs::write(&path, r#"{ "futur": 1, "tabs": "horizontal" }"#).unwrap();
+    let mut prefs = Preferences::load(&path).unwrap();
+    prefs.tabs = TabLayout::Vertical;
+    prefs.save(&path).unwrap();
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved, json!({ "futur": 1, "tabs": "vertical" }));
+
+    std::fs::write(&path, "{ invalide").unwrap();
+    assert!(Preferences::load(&path).is_err());
+    std::fs::remove_dir_all(&folder).unwrap();
 }

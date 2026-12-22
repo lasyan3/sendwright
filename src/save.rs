@@ -33,19 +33,24 @@ impl Document {
 
     pub fn save(&mut self, collection: &Collection) -> Result<()> {
         let text = updated(&self.source, collection)?;
-        // Écriture à côté puis remplacement : une coupure ne laisse jamais un fichier tronqué.
-        let mut temporary = self.path.clone().into_os_string();
-        temporary.push(format!(".{}.tmp", std::process::id()));
-        let written = std::fs::File::create(&temporary)
-            .and_then(|mut file| file.write_all(text.as_bytes()).and_then(|_| file.sync_all()))
-            .and_then(|_| std::fs::rename(&temporary, &self.path));
-        if let Err(e) = written {
-            let _ = std::fs::remove_file(&temporary);
-            return Err(e).with_context(|| format!("écriture de {}", self.path.display()));
-        }
+        replace_file(&self.path, &text)?;
         self.source = text.into();
         Ok(())
     }
+}
+
+/// Écriture à côté puis remplacement : une coupure ne laisse jamais un fichier tronqué.
+pub(crate) fn replace_file(path: &Path, text: &str) -> Result<()> {
+    let mut temporary = path.to_path_buf().into_os_string();
+    temporary.push(format!(".{}.tmp", std::process::id()));
+    let written = std::fs::File::create(&temporary)
+        .and_then(|mut file| file.write_all(text.as_bytes()).and_then(|_| file.sync_all()))
+        .and_then(|_| std::fs::rename(&temporary, path));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(e).with_context(|| format!("écriture de {}", path.display()));
+    }
+    Ok(())
 }
 
 /// Texte de l'export `source`, avec les modifications de `collection`.

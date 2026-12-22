@@ -2,6 +2,7 @@
 pub mod http;
 pub mod model;
 pub mod pipeline;
+pub mod prefs;
 pub mod render;
 pub mod save;
 pub mod script;
