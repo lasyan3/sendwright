@@ -16,10 +16,11 @@ use insomnia_lite::{
     http::Client,
     model::{Body, Collection, Kind, Pair},
     pipeline::{self, Outcome},
+    save::Document,
 };
 use std::{collections::HashSet, path::PathBuf};
 
-actions!(insomnia_lite, [Send, Open]);
+actions!(insomnia_lite, [Send, Open, Save]);
 
 const METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 const TABS: [&str; 6] = ["Corps", "Paramètres", "En-têtes", "Script avant", "Script après", "Environnement"];
@@ -56,6 +57,11 @@ impl Field {
 struct LiteApp {
     client: Client,
     collection: Collection,
+    document: Option<Document>,
+    /// Modifications pas encore enregistrées.
+    dirty: bool,
+    /// Une question est affichée : évite d'en empiler une seconde.
+    asking: bool,
     selected: Option<usize>,
     env: usize,
     tab: usize,
@@ -122,12 +128,13 @@ impl LiteApp {
         let url = cx.new(|cx| InputState::new(window, cx).placeholder("https://…"));
         let fields = ["json", "text", "text", "javascript", "javascript", "json"].map(|l| Field::new(l, window, cx));
         let response = cx.new(|cx| EditorState::new(window, cx).language("json").line_number(true));
-        let subscriptions = vec![
-            cx.subscribe_in(&url, window, |this, _, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.send(window, cx);
-                }
+        let mut subscriptions = vec![
+            cx.subscribe_in(&url, window, |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.send(window, cx),
+                InputEvent::Change => this.set_dirty(true, cx),
+                _ => {}
             }),
+            cx.subscribe(&method, |this, _, _: &SelectEvent<Vec<SharedString>>, cx| this.set_dirty(true, cx)),
             cx.subscribe_in(&env_select, window, |this, select, _: &SelectEvent<Vec<SharedString>>, window, cx| {
                 let Some(index) = select.read(cx).selected_index(cx) else { return };
                 if this.commit(cx) {
@@ -140,9 +147,29 @@ impl LiteApp {
                 cx.notify();
             }),
         ];
+        subscriptions.extend(fields.iter().map(|field| {
+            cx.subscribe(&field.state, |this, _, event: &InputEvent, cx| {
+                if let InputEvent::Change = event {
+                    this.set_dirty(true, cx);
+                }
+            })
+        }));
+        let view = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            view.update(cx, |this, cx| {
+                if this.dirty {
+                    this.confirm_unsaved(window, cx, |_, window, _| window.remove_window());
+                }
+                !this.dirty
+            })
+            .unwrap_or(true)
+        });
         let mut this = Self {
             client: Client::default(),
             collection: Collection::default(),
+            document: None,
+            dirty: false,
+            asking: false,
             selected: None,
             env: 0,
             tab: 0,
@@ -166,11 +193,110 @@ impl LiteApp {
         this
     }
 
+    fn set_dirty(&mut self, dirty: bool, cx: &mut Context<Self>) {
+        if self.dirty != dirty {
+            self.dirty = dirty;
+            cx.notify();
+        }
+    }
+
+    /// Pose une question puis appelle `then` avec l'indice de la réponse.
+    fn ask(
+        &mut self,
+        message: &str,
+        detail: &str,
+        answers: &[&str],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if self.asking {
+            return;
+        }
+        self.asking = true;
+        // La dernière réponse est l'annulation, aussi déclenchée par Échap.
+        let last = answers.len() - 1;
+        let answers: Vec<_> = answers
+            .iter()
+            .enumerate()
+            .map(|(i, a)| if i == last { PromptButton::cancel(*a) } else { PromptButton::new(*a) })
+            .collect();
+        let answer = window.prompt(PromptLevel::Warning, message, Some(detail), &answers, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            this.update_in(cx, |this, window, cx| {
+                this.asking = false;
+                if let Ok(answer) = answer {
+                    then(this, answer, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Propose d'enregistrer avant de quitter ou de changer de fichier ; `then` n'est pas appelé en cas d'annulation.
+    fn confirm_unsaved(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let answers = ["Enregistrer", "Ne pas enregistrer", "Annuler"];
+        let detail = "Sans enregistrement, elles seront perdues.";
+        self.ask("Enregistrer les modifications ?", detail, &answers, window, cx, |this, answer, window, cx| match answer {
+            0 => {
+                this.save(window, cx);
+                if !this.dirty {
+                    then(this, window, cx);
+                }
+            }
+            1 => then(this, window, cx),
+            _ => {}
+        });
+    }
+
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(document) = &self.document else { return };
+        let changed = document.changed_on_disk();
+        if !self.commit(cx) {
+            return;
+        }
+        if changed {
+            let detail = "Le remplacer effacera les changements faits ailleurs.";
+            let answers = ["Remplacer", "Annuler"];
+            self.ask("Le fichier a été modifié ou supprimé par un autre programme.", detail, &answers, window, cx, |this, answer, _, cx| {
+                if answer == 0 {
+                    this.write(cx);
+                }
+            });
+        } else {
+            self.write(cx);
+        }
+    }
+
+    fn write(&mut self, cx: &mut Context<Self>) {
+        let Some(document) = &mut self.document else { return };
+        match document.save(&self.collection) {
+            Ok(()) => self.dirty = false,
+            Err(e) => self.message = Some(format!("Enregistrement impossible : {e:#}").into()),
+        }
+        cx.notify();
+    }
+
     fn load(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        match Collection::load(&path) {
+        // Un envoi en cours se termine sur la collection qui l'a lancé.
+        if self.sending {
+            self.message = Some("Attends la fin de l'envoi avant d'ouvrir un autre fichier.".into());
+            cx.notify();
+            return;
+        }
+        match Document::open(&path) {
             Err(e) => self.message = Some(format!("{e:#}").into()),
-            Ok(collection) => {
+            Ok((document, collection)) => {
+                self.document = Some(document);
                 self.collection = collection;
+                self.dirty = false;
                 self.selected = None;
                 self.outcome = None;
                 self.message = None;
@@ -227,6 +353,14 @@ impl LiteApp {
     }
 
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dirty {
+            self.confirm_unsaved(window, cx, |this, window, cx| this.pick_file(window, cx));
+        } else {
+            self.pick_file(window, cx);
+        }
+    }
+
+    fn pick_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -347,7 +481,7 @@ impl LiteApp {
                 if edited {
                     outcome.envs.clear();
                 }
-                outcome.apply(&mut this.collection);
+                this.dirty |= outcome.apply(&mut this.collection);
                 if !edited {
                     this.load_env(window, cx);
                 }
@@ -369,8 +503,13 @@ impl LiteApp {
             .p_2()
             .child(
                 h_flex()
-                    .justify_between()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(self.collection.name.clone()))
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).truncate().child(self.collection.name.clone()))
+                    .child(
+                        Button::new("save").small().label(if self.dirty { "Enregistrer •" } else { "Enregistrer" })
+                            .disabled(!self.dirty || self.document.is_none())
+                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                    )
                     .child(
                         Button::new("open").small().label("Ouvrir…").disabled(self.sending)
                             .on_click(cx.listener(|this, _, window, cx| this.open(window, cx))),
@@ -555,6 +694,7 @@ impl Render for LiteApp {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .on_action(cx.listener(|this, _: &Send, window, cx| this.send(window, cx)))
+            .on_action(cx.listener(|this, _: &Save, window, cx| this.save(window, cx)))
             .on_action(cx.listener(|this, _: &Open, window, cx| this.open(window, cx)))
             .when_some(self.message.clone(), |el, message| {
                 el.child(div().p_2().text_sm().text_color(cx.theme().warning).child(message))
@@ -577,6 +717,7 @@ fn main() {
         cx.bind_keys([
             KeyBinding::new("ctrl-enter", Send, None),
             KeyBinding::new("ctrl-o", Open, None),
+            KeyBinding::new("ctrl-s", Save, None),
         ]);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

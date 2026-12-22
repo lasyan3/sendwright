@@ -1,0 +1,165 @@
+//! Enregistrement dans l'export d'origine : seules les valeurs modifiées changent,
+//! les champs inconnus du prototype sont conservés.
+use crate::model::{Body, Collection, Kind, Pair, Vars};
+use anyhow::{Context, Result, bail};
+use serde_json::{Map, Value, json};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+/// Fichier ouvert et son contenu au dernier chargement ou enregistrement.
+#[derive(Clone)]
+pub struct Document {
+    pub path: PathBuf,
+    source: Arc<str>,
+}
+
+impl Document {
+    pub fn open(path: &Path) -> Result<(Self, Collection)> {
+        let source = std::fs::read_to_string(path).with_context(|| format!("lecture de {}", path.display()))?;
+        let collection = Collection::parse(&source)?;
+        // Un lien symbolique est suivi, pour ne pas le remplacer par un fichier à l'enregistrement.
+        let path = std::fs::canonicalize(path)?;
+        Ok((Self { path, source: source.into() }, collection))
+    }
+
+    /// Vrai si le fichier a été modifié ou supprimé par un autre programme.
+    pub fn changed_on_disk(&self) -> bool {
+        std::fs::read(&self.path).map_or(true, |bytes| bytes != self.source.as_bytes())
+    }
+
+    pub fn save(&mut self, collection: &Collection) -> Result<()> {
+        let text = updated(&self.source, collection)?;
+        // Écriture à côté puis remplacement : une coupure ne laisse jamais un fichier tronqué.
+        let mut temporary = self.path.clone().into_os_string();
+        temporary.push(format!(".{}.tmp", std::process::id()));
+        let written = std::fs::File::create(&temporary)
+            .and_then(|mut file| file.write_all(text.as_bytes()).and_then(|_| file.sync_all()))
+            .and_then(|_| std::fs::rename(&temporary, &self.path));
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(e).with_context(|| format!("écriture de {}", self.path.display()));
+        }
+        self.source = text.into();
+        Ok(())
+    }
+}
+
+/// Texte de l'export `source`, avec les modifications de `collection`.
+pub fn updated(source: &str, collection: &Collection) -> Result<String> {
+    let original = Collection::parse(source)?;
+    let mut doc: Value = serde_yaml_ng::from_str(source)?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
+
+    for (i, (old, new)) in original.envs.iter().zip(&collection.envs).enumerate() {
+        if old.data != new.data {
+            if !doc["environments"].is_object() {
+                doc["environments"] = json!({ "name": "Base Environment" });
+            }
+            let env = match i {
+                0 => &mut doc["environments"],
+                _ => &mut doc["environments"]["subEnvironments"][i - 1],
+            };
+            set_vars(env, "data", &new.data)?;
+            touch(env, now);
+        }
+    }
+
+    for (index, (old, new)) in original.nodes.iter().zip(&collection.nodes).enumerate() {
+        if old == new {
+            continue;
+        }
+        let item = locate(&mut doc, &original, index);
+        if old.headers != new.headers {
+            set_pairs(item, "headers", &new.headers);
+        }
+        set_script(item, "preRequest", &old.scripts.pre, &new.scripts.pre);
+        set_script(item, "afterResponse", &old.scripts.after, &new.scripts.after);
+        match (&old.kind, &new.kind) {
+            (Kind::Folder { vars: a }, Kind::Folder { vars: b }) if a != b => set_vars(item, "environment", b)?,
+            (Kind::Request(a), Kind::Request(b)) => {
+                if a.method != b.method {
+                    item["method"] = json!(b.method);
+                }
+                if a.url != b.url {
+                    item["url"] = json!(b.url);
+                }
+                if a.params != b.params {
+                    set_pairs(item, "parameters", &b.params);
+                }
+                if a.body != b.body {
+                    if !item["body"].is_object() {
+                        item["body"] = json!({});
+                    }
+                    match &b.body {
+                        Body::Text(text) => item["body"]["text"] = json!(text),
+                        Body::Form(pairs) => set_pairs(&mut item["body"], "params", pairs),
+                        Body::None | Body::Multipart(_) | Body::File(_) => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        touch(item, now);
+    }
+
+    Ok(if source.trim_start().starts_with('{') {
+        serde_json::to_string_pretty(&doc)? + "\n"
+    } else {
+        serde_yaml_ng::to_string(&doc)?
+    })
+}
+
+/// Élément du document correspondant à un nœud. Les nœuds sont triés, le document garde son ordre.
+fn locate<'a>(doc: &'a mut Value, collection: &Collection, index: usize) -> &'a mut Value {
+    let mut chain = collection.ancestors(index);
+    chain.push(index);
+    let mut item = doc;
+    for (depth, node) in chain.into_iter().enumerate() {
+        let list = if depth == 0 { "collection" } else { "children" };
+        item = &mut item[list][collection.nodes[node].position];
+    }
+    item
+}
+
+fn touch(item: &mut Value, now: u64) {
+    if item["meta"].is_object() {
+        item["meta"]["modified"] = json!(now);
+    }
+}
+
+fn set_vars(item: &mut Value, key: &str, vars: &Vars) -> Result<()> {
+    if item["kvPairData"].as_array().is_some_and(|pairs| !pairs.is_empty()) {
+        bail!("« {} » utilise un format de variables que ce prototype ne sait pas enregistrer", item["name"].as_str().unwrap_or(key));
+    }
+    item[key] = Value::Object(vars.clone());
+    Ok(())
+}
+
+fn set_script(item: &mut Value, key: &str, old: &str, new: &str) {
+    if old != new {
+        if !item["scripts"].is_object() {
+            item["scripts"] = json!({});
+        }
+        item["scripts"][key] = json!(new);
+    }
+}
+
+/// Réécrit une liste en gardant les champs annexes (description, identifiant) des entrées de même nom.
+fn set_pairs(item: &mut Value, key: &str, pairs: &[Pair]) {
+    let mut old: Vec<Value> = item[key].as_array().cloned().unwrap_or_default();
+    let list = pairs.iter().map(|p| {
+        let found = old.iter().position(|o| o["name"] == json!(p.name));
+        let mut entry = found.map_or_else(|| Value::Object(Map::new()), |i| old.remove(i));
+        entry["name"] = json!(p.name);
+        entry["value"] = json!(p.value);
+        if p.disabled || !entry["disabled"].is_null() {
+            entry["disabled"] = json!(p.disabled);
+        }
+        entry
+    });
+    item[key] = list.collect();
+}

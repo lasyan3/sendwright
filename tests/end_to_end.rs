@@ -230,3 +230,57 @@ fn https_uses_the_system_certificates() {
     assert_eq!(send("https://example.com").response.unwrap().status, 200);
     assert!(send("https://expired.badssl.com").error.unwrap().contains("échec de l'envoi"));
 }
+
+#[test]
+fn saving_keeps_everything_that_was_not_edited() {
+    use insomnia_lite::{model::{Body, Pair}, save::{Document, updated}};
+    let read = |s: &str| serde_yaml_ng::from_str::<Value>(s).unwrap();
+    for name in ["environment-cascade-collection", "pre-request-collection", "after-response-collection"] {
+        let source = std::fs::read_to_string(format!("{}/tests/fixtures/{name}.yaml", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        assert_eq!(read(&updated(&source, &Collection::parse(&source).unwrap()).unwrap()), read(&source), "{name}");
+    }
+
+    // L'ordre du fichier diffère de l'ordre d'affichage (sortKey).
+    let source = "type: collection.insomnia.rest/5.0
+unknown: { keep: true }
+collection:
+  - { name: second, method: GET, url: a, meta: { id: req_2, sortKey: 2, modified: 1 } }
+  - name: folder
+    meta: { id: fld_1, sortKey: 1 }
+    environment: { v: 1 }
+    children:
+      - { name: y, method: GET, url: y, meta: { id: req_y, sortKey: 9 } }
+      - name: x
+        method: POST
+        url: x
+        custom: 7
+        meta: { id: req_x, sortKey: 3 }
+        headers: [{ name: A, value: '1', description: note }, { name: B, value: '2' }]
+        body: { mimeType: text/plain, text: old }
+";
+    let path = std::env::temp_dir().join(format!("insomnia-lite-{}.yaml", std::process::id()));
+    std::fs::write(&path, source).unwrap();
+    let (mut document, mut c) = Document::open(&path).unwrap();
+    let x = find(&c, "x");
+    c.nodes[x].headers = vec![Pair { name: "A".into(), value: "yes".into(), disabled: true }];
+    c.nodes[x].scripts.pre = "a\n\n  b: '#'\n".into();
+    let Kind::Request(r) = &mut c.nodes[x].kind else { panic!() };
+    r.body = Body::Text("ligne\r\n\ttab é \u{1F600}".into());
+    c.envs[0].data.insert("token".into(), json!("012"));
+    document.save(&c).unwrap();
+    assert!(!document.changed_on_disk());
+
+    let saved = read(&std::fs::read_to_string(&path).unwrap());
+    let item = &saved["collection"][1]["children"][1];
+    assert_eq!(item["headers"], json!([{ "name": "A", "value": "yes", "description": "note", "disabled": true }]));
+    assert_eq!((&item["custom"], &saved["unknown"]["keep"]), (&json!(7), &json!(true)));
+    assert_eq!(saved["collection"][0], read(source)["collection"][0]);
+    let (_, again) = Document::open(&path).unwrap();
+    assert_eq!(again.nodes[x].scripts, c.nodes[x].scripts);
+    assert_eq!(again.nodes[x].kind, c.nodes[x].kind);
+    assert_eq!(again.envs[0].data, c.envs[0].data);
+
+    std::fs::write(&path, "autre").unwrap();
+    assert!(document.changed_on_disk());
+    std::fs::remove_file(&path).unwrap();
+}

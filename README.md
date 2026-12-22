@@ -17,9 +17,15 @@ Dans Insomnia : exporter la collection au format **Insomnia v5** (YAML).
 - Scripts `insomnia.*` / `pm.*` avant et après la requête (QuickJS) : environnements, `request`, `response`,
   `test`, `expect`, `sendRequest`, et `require` de chai, lodash, crypto-js, uuid, moment.
 
+## Enregistrement
+
+`Ctrl+S` réécrit le fichier ouvert, variables modifiées par les scripts comprises (donc aussi les jetons qu'ils y placent).
+Les champs que le prototype ne connaît pas sont conservés ; les commentaires et la mise en forme YAML ne le sont pas.
+Une question est posée avant de fermer sans enregistrer, ou si le fichier a été modifié ailleurs.
+Insomnia ne voit les changements qu'après une réimportation du fichier.
+
 ## Limites
 
-- **Rien n'est enregistré** : les modifications et les variables écrites par les scripts disparaissent à la fermeture.
 - Une seule collection à la fois ; les environnements globaux ne sont pas lus.
 - Les balises `{% … %}` d'Insomnia (`response`, `uuid`, `now`…), OAuth, Digest, NTLM, AWS et les certificats clients
   ne sont pas pris en charge : l'envoi échoue avec un message, sauf les certificats clients, qui sont ignorés.
@@ -29,6 +35,6 @@ Dans Insomnia : exporter la collection au format **Insomnia v5** (YAML).
 ## Code
 
 `src/model.rs` import · `src/render.rs` variables · `src/script.rs` et `assets/js/prelude.js` scripts ·
-`src/http.rs` envoi · `src/pipeline.rs` déroulé · `src/main.rs` interface · `tests/end_to_end.rs` tests.
+`src/save.rs` enregistrement · `src/http.rs` envoi · `src/pipeline.rs` déroulé · `src/main.rs` interface · `tests/end_to_end.rs` tests.
 
 `assets/js/*.js` (hors `prelude.js`) sont les bibliothèques npm du même nom, regroupées avec esbuild.

@@ -27,16 +27,20 @@ pub struct Outcome {
 }
 
 impl Outcome {
-    /// Conserve les variables écrites par les scripts pour les envois suivants.
-    pub fn apply(&mut self, collection: &mut Collection) {
+    /// Conserve les variables écrites par les scripts pour les envois suivants. Vrai si l'une a changé.
+    pub fn apply(&mut self, collection: &mut Collection) -> bool {
+        let mut changed = false;
         for (i, vars) in self.envs.drain(..) {
+            changed |= collection.envs[i].data != vars;
             collection.envs[i].data = vars;
         }
         for (i, vars) in self.folders.drain(..) {
             if let Kind::Folder { vars: old } = &mut collection.nodes[i].kind {
+                changed |= *old != vars;
                 *old = vars;
             }
         }
+        changed
     }
 }
 

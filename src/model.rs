@@ -11,13 +11,13 @@ pub struct Pair {
     pub disabled: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Scripts {
     pub pre: String,
     pub after: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct FormPart {
     pub name: String,
     pub value: String,
@@ -25,7 +25,7 @@ pub struct FormPart {
     pub disabled: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum Body {
     #[default]
     None,
@@ -35,7 +35,7 @@ pub enum Body {
     File(String),
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Request {
     pub method: String,
     pub url: String,
@@ -49,7 +49,7 @@ pub struct Request {
     pub follow_redirects: Option<bool>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
     Folder { vars: Vars },
     Request(Box<Request>),
@@ -57,11 +57,13 @@ pub enum Kind {
     Unsupported,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Node {
     pub id: String,
     pub name: String,
     pub parent: Option<usize>,
+    /// Rang dans la liste du fichier, avant le tri d'affichage.
+    pub position: usize,
     pub children: Vec<usize>,
     pub headers: Vec<Pair>,
     pub auth: Value,
@@ -144,11 +146,6 @@ fn body(v: &Value) -> (Option<String>, Body) {
 }
 
 impl Collection {
-    pub fn load(path: &std::path::Path) -> Result<Self> {
-        let source = std::fs::read_to_string(path).with_context(|| format!("lecture de {}", path.display()))?;
-        Self::parse(&source)
-    }
-
     pub fn parse(source: &str) -> Result<Self> {
         let doc: Value = serde_yaml_ng::from_str(source).context("fichier YAML/JSON invalide")?;
         match doc["type"].as_str() {
@@ -172,15 +169,15 @@ impl Collection {
     }
 
     fn add_children(&mut self, items: &[Value], parent: Option<usize>) -> Vec<usize> {
-        let mut items: Vec<&Value> = items.iter().collect();
-        items.sort_by(|a, b| {
+        let mut items: Vec<(usize, &Value)> = items.iter().enumerate().collect();
+        items.sort_by(|(_, a), (_, b)| {
             let key = |v: &Value| v["meta"]["sortKey"].as_f64().unwrap_or(0.0);
             key(a).total_cmp(&key(b))
         });
-        items.into_iter().map(|item| self.add(item, parent)).collect()
+        items.into_iter().map(|(position, item)| self.add(item, position, parent)).collect()
     }
 
-    fn add(&mut self, v: &Value, parent: Option<usize>) -> usize {
+    fn add(&mut self, v: &Value, position: usize, parent: Option<usize>) -> usize {
         let index = self.nodes.len();
         let id = v["meta"]["id"].as_str().map(str::to_owned).unwrap_or_else(|| format!("node_{index}"));
         let kind = if v["children"].is_array() || id.starts_with("fld_") {
@@ -210,6 +207,7 @@ impl Collection {
             id,
             name: text(v, "name"),
             parent,
+            position,
             children: vec![],
             headers: pairs(v, "headers"),
             auth: v["authentication"].clone(),
