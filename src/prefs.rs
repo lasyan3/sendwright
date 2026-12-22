@@ -19,9 +19,20 @@ pub enum TabLayout {
     Horizontal,
 }
 
+/// Emplacement de la réponse.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum ResponseLayout {
+    /// Sous la requête : plus de largeur pour les longues lignes.
+    #[default]
+    Below,
+    /// À droite de la requête.
+    Beside,
+}
+
 #[derive(Default)]
 pub struct Preferences {
     pub tabs: TabLayout,
+    pub response: ResponseLayout,
     /// Environnement affiché en tableau plutôt qu'en JSON.
     pub env_table: bool,
     /// Contenu lu, pour conserver les champs inconnus de cette version.
@@ -41,8 +52,12 @@ impl Preferences {
             Some("horizontal") => TabLayout::Horizontal,
             _ => TabLayout::Vertical,
         };
+        let response = match source.get("response").and_then(Value::as_str) {
+            Some("beside") => ResponseLayout::Beside,
+            _ => ResponseLayout::Below,
+        };
         let env_table = source.get("environment").and_then(Value::as_str) == Some("table");
-        Ok(Self { tabs, env_table, source })
+        Ok(Self { tabs, response, env_table, source })
     }
 
     /// Ordre d'affichage d'une collection, désignée par le chemin de son fichier.
@@ -91,6 +106,11 @@ impl Preferences {
             TabLayout::Horizontal => "horizontal",
         };
         self.source.insert("tabs".into(), json!(tabs));
+        let response = match self.response {
+            ResponseLayout::Below => "below",
+            ResponseLayout::Beside => "beside",
+        };
+        self.source.insert("response".into(), json!(response));
         self.source.insert("environment".into(), json!(if self.env_table { "table" } else { "json" }));
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder).with_context(|| format!("création de {}", folder.display()))?;

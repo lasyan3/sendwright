@@ -1,5 +1,5 @@
 //! Menu de gauche : arborescence, ses modifications et les réglages d'un dossier ou de la racine.
-use crate::{LiteApp, Target, look};
+use crate::{LiteApp, Target, look, theme};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -275,26 +275,14 @@ impl LiteApp {
         v_flex()
             .size_full()
             .gap_2()
-            .p_2()
+            .p(theme::GAP)
             .child(
                 h_flex()
                     .gap_2()
+                    .px_1()
                     .child(img(self.icon.clone()).flex_none().size(px(22.)))
                     .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).truncate().child("Insomnia Lite"))
                     .child(self.preferences(cx)),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("save").small().flex_1().label(if self.dirty { "Enregistrer •" } else { "Enregistrer" })
-                            .disabled(!self.dirty || self.document.is_none())
-                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
-                    )
-                    .child(
-                        Button::new("open").small().flex_1().label("Ouvrir…").disabled(self.sending)
-                            .on_click(cx.listener(|this, _, window, cx| this.open(window, cx))),
-                    ),
             )
             // `Select` remplit la place disponible : sa hauteur est fixée pour laisser l'arbre s'afficher.
             .child(
@@ -320,6 +308,20 @@ impl LiteApp {
                     )
                     .vertical_scrollbar(&self.rows_scroll),
             )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap_2()
+                    .child(
+                        Button::new("save").small().flex_1().label(if self.dirty { "Enregistrer •" } else { "Enregistrer" })
+                            .disabled(!self.dirty || self.document.is_none())
+                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                    )
+                    .child(
+                        Button::new("open").small().flex_1().label("Ouvrir…").disabled(self.sending)
+                            .on_click(cx.listener(|this, _, window, cx| this.open(window, cx))),
+                    ),
+            )
     }
 
     fn row(&self, row: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -337,13 +339,18 @@ impl LiteApp {
             Some((i, node)) => {
                 let tag = match &node.kind {
                     Kind::Request(r) => look::method_tag(&r.method),
-                    Kind::Folder { .. } if self.expanded.contains(&i) => icons(&[IconName::ChevronDown, IconName::FolderOpen]),
-                    Kind::Folder { .. } => icons(&[IconName::ChevronRight, IconName::Folder]),
+                    Kind::Folder { .. } => {
+                        let chevron = if self.expanded.contains(&i) { IconName::ChevronDown } else { IconName::ChevronRight };
+                        icons(&[chevron]).child(look::folder_icon(cx))
+                    }
                     Kind::Unsupported => look::method_tag("—"),
                 };
                 (tag, node.name.clone())
             }
         };
+        // Un dossier se distingue par son bandeau, son nom en gras et son nombre de requêtes.
+        let folder = index.filter(|i| self.is_folder(*i));
+        let count = folder.map(|i| self.collection.subtree(i).into_iter().filter(|n| !self.is_folder(*n)).count());
         let current = self.config.map_or(self.selected == index && index.is_some(), |config| config == target);
         let hover = theme.accent;
         let id = index.map_or(0, |i| i + 1);
@@ -353,32 +360,48 @@ impl LiteApp {
             .group(group.clone())
             .w_full()
             .h(px(28.))
-            .pl(px(6.) + px(14.) * depth as f32)
-            // Place de l'ascenseur.
-            .pr(px(14.))
+            .pl(px(6.) + px(14.) * depth.saturating_sub(1) as f32)
+            .pr_1()
             .gap_2()
-            .rounded(px(4.))
+            .rounded(px(6.))
             .text_sm()
-            .hover(move |s| s.bg(hover))
-            .when(current, |el| el.bg(theme.accent))
+            .when(folder.is_some(), |el| el.bg(theme::band(cx)))
+            .map(|el| match current {
+                true => el.bg(theme::selected(cx)).font_weight(FontWeight::SEMIBOLD),
+                false => el.hover(move |s| s.bg(hover)),
+            })
             .child(tag);
         if let Some(rename) = self.rename.as_ref().filter(|r| Some(r.node) == index) {
             let input = div().flex_1().min_w_0().child(Input::new(&rename.state).xsmall());
-            return line
+            let line = line
                 .child(input.capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                     if event.keystroke.key == "escape" {
                         cx.stop_propagation();
                         this.finish_rename(false, cx);
                     }
-                })))
-                .into_any_element();
+                })));
+            return spaced(line);
         }
-        line.cursor_pointer()
-            .child(div().flex_1().min_w_0().truncate().when(index.is_none(), |el| el.font_weight(FontWeight::SEMIBOLD)).child(name))
+        let line = line.cursor_pointer()
+            .child(div().flex_1().min_w_0().truncate().when(index.is_none() || folder.is_some(), |el| el.font_weight(FontWeight::BOLD)).child(name))
             .child(
-                div().flex_none().invisible().group_hover(group, |s| s.visible()).child(
-                    Button::new(("row-menu", id)).ghost().xsmall().icon(IconName::Ellipsis).dropdown_menu(menu.clone()),
-                ),
+                // Le bouton du menu prend la place du nombre de requêtes sous la souris.
+                h_flex()
+                    .relative()
+                    .flex_none()
+                    .justify_end()
+                    .min_w(px(22.))
+                    .h_full()
+                    .children(count.map(|n| {
+                        div().pr_1().text_xs().text_color(theme.muted_foreground)
+                            .group_hover(group.clone(), |s| s.invisible())
+                            .child(n.to_string())
+                    }))
+                    .child(
+                        h_flex().absolute().right_0().h_full().invisible().group_hover(group, |s| s.visible()).child(
+                            Button::new(("row-menu", id)).ghost().xsmall().icon(IconName::Ellipsis).dropdown_menu(menu.clone()),
+                        ),
+                    ),
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| match target {
                 Target::Node(index) if event.click_count() == 2 && !this.is_folder(index) => this.start_rename(index, window, cx),
@@ -386,8 +409,8 @@ impl LiteApp {
                 Target::Node(index) if event.click_count() > 2 && !this.is_folder(index) => {}
                 _ => this.click_row(target, window, cx),
             }))
-            .context_menu(menu)
-            .into_any_element()
+            .context_menu(menu);
+        spaced(line)
     }
 
     /// Réglages d'un dossier ou de la racine.
@@ -398,7 +421,9 @@ impl LiteApp {
         };
         let muted = cx.theme().muted_foreground;
         let (view, sort) = (cx.entity(), self.sort());
-        v_flex()
+        let pane = theme::panel(cx)
+            .flex()
+            .flex_col()
             .size_full()
             .gap_3()
             .p_3()
@@ -423,8 +448,14 @@ impl LiteApp {
             .child(div().text_sm().text_color(muted).child(format!(
                 "Authentification {scope}, utilisée par les requêtes qui n'ont pas la leur :"
             )))
-            .child(self.auth_editor(target, cx))
+            .child(self.auth_editor(target, cx));
+        div().size_full().p(theme::GAP).child(pane)
     }
+}
+
+/// Ligne de l'arbre détachée de ses voisines et de l'ascenseur ; toutes ont la même hauteur pour `uniform_list`.
+fn spaced(line: impl IntoElement) -> AnyElement {
+    div().w_full().h(px(30.)).py(px(1.)).pr(px(12.)).child(line).into_any_element()
 }
 
 /// Avertit des réglages du dossier dont son contenu ne profitera plus.

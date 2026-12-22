@@ -4,10 +4,11 @@ mod input;
 mod look;
 mod sidebar;
 mod table;
+mod theme;
 
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, IndexPath, Sizable as _, Theme,
-    button::{Button, ButtonVariants as _},
+    button::{Button, ButtonRounded, ButtonVariants as _},
     checkbox::Checkbox,
     clipboard::Clipboard,
     h_flex,
@@ -18,8 +19,7 @@ use gpui_kit::component::{
     menu::{DropdownMenu as _, PopupMenuItem},
     popover::Popover,
     radio::{Radio, RadioGroup},
-    resizable::{h_resizable, resizable_panel},
-    scroll::ScrollbarMode,
+    resizable::{h_resizable, resizable_panel, v_resizable},
     select::{Select, SelectEvent, SelectState},
     tab::{Tab, TabBar},
     tooltip::Tooltip,
@@ -32,7 +32,7 @@ use insomnia_lite::{
     http::Client,
     model::{Body, Collection, Kind, Pair, Request},
     pipeline::{self, Outcome},
-    prefs::{self, Preferences, TabLayout},
+    prefs::{self, Preferences, ResponseLayout, TabLayout},
     save::Document,
     vars::{Scope, tags},
 };
@@ -98,9 +98,9 @@ impl Field {
         let (mut texts, mut backgrounds) = (vec![], vec![]);
         for range in tags(&text) {
             let known = scope.resolve(&text[range.clone()]).value.is_ok();
-            let color: Hsla = rgb(if known { look::KNOWN } else { look::UNKNOWN }).into();
+            let (color, background) = look::variable_colors(known, cx);
             texts.push(TextDecoration::new(range.clone(), HighlightStyle { color: Some(color), ..Default::default() }));
-            backgrounds.push(RangeDecoration::new(range).with_style(RangeDecorationStyle::Fill).with_color(color.opacity(0.18)));
+            backgrounds.push(RangeDecoration::new(range).with_style(RangeDecorationStyle::Fill).with_color(background));
         }
         self.variable_text.set(texts, cx);
         self.variable_background.set(backgrounds, cx);
@@ -327,6 +327,11 @@ impl LiteApp {
                 cx.notify();
             }),
         ];
+        subscriptions.push(cx.observe_window_appearance(window, |this, window, cx| {
+            Theme::sync_system_appearance(Some(window), cx);
+            // Les variables des éditeurs gardent sinon les couleurs de l'ancien mode.
+            this.refresh_scope(cx);
+        }));
         subscriptions.extend([&url, &body_file].into_iter().flat_map(|state| input::watch(state, cx)));
         subscriptions.extend(fields.iter().enumerate().map(|(i, field)| {
             cx.subscribe(&field.state, move |this, state, event: &InputEvent, cx| {
@@ -419,6 +424,11 @@ impl LiteApp {
     fn set_tab_layout(&mut self, tabs: TabLayout, cx: &mut Context<Self>) {
         self.prefs.tabs = tabs;
         self.show_opened_tab();
+        self.save_prefs(cx);
+    }
+
+    fn set_response_layout(&mut self, response: ResponseLayout, cx: &mut Context<Self>) {
+        self.prefs.response = response;
         self.save_prefs(cx);
     }
 
@@ -1056,7 +1066,9 @@ impl LiteApp {
     /// Bouton des préférences et son panneau.
     fn preferences(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         const LAYOUTS: [TabLayout; 2] = [TabLayout::Vertical, TabLayout::Horizontal];
+        const RESPONSES: [ResponseLayout; 2] = [ResponseLayout::Below, ResponseLayout::Beside];
         let view = cx.entity();
+        let response = RESPONSES.iter().position(|l| *l == self.prefs.response);
         let selected = LAYOUTS.iter().position(|l| *l == self.prefs.tabs);
         Popover::new("preferences")
             .open(self.prefs_open)
@@ -1066,7 +1078,7 @@ impl LiteApp {
             }))
             .trigger(Button::new("edit-preferences").ghost().small().icon(IconName::Settings).tooltip("Préférences (Ctrl+,)"))
             .content(move |_, _, cx| {
-                let view = view.clone();
+                let (view, response_view) = (view.clone(), view.clone());
                 v_flex()
                     .w(px(250.))
                     .gap_2()
@@ -1082,6 +1094,16 @@ impl LiteApp {
                                 view.update(cx, |this, cx| this.set_tab_layout(LAYOUTS[*index], cx));
                             }),
                     )
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Réponse"))
+                    .child(
+                        RadioGroup::vertical("response-layout")
+                            .selected_index(response)
+                            .child(Radio::new("below").label("Sous la requête"))
+                            .child(Radio::new("beside").label("À droite de la requête"))
+                            .on_change(move |index, _, cx| {
+                                response_view.update(cx, |this, cx| this.set_response_layout(RESPONSES[*index], cx));
+                            }),
+                    )
             })
     }
 
@@ -1090,10 +1112,14 @@ impl LiteApp {
         let tabs: Vec<_> = self.opened.iter().map(|index| self.opened_tab(*index, cx).into_any_element()).collect();
         let pane = div().id("opened").flex().track_scroll(&self.opened_scroll).children(tabs);
         match self.prefs.tabs {
-            TabLayout::Vertical => pane.flex_col().size_full().overflow_y_scroll(),
+            TabLayout::Vertical => v_flex()
+                .size_full()
+                .p(theme::GAP)
+                .child(div().flex_none().p_2().text_sm().text_color(cx.theme().muted_foreground).child("Requêtes ouvertes"))
+                .child(pane.flex_col().gap_1().flex_1().min_h_0().w_full().overflow_y_scroll()),
             // La molette fait aussi défiler les onglets horizontaux.
             TabLayout::Horizontal => {
-                pane.flex_none().w_full().h(px(35.)).border_b_1().border_color(cx.theme().border).overflow_x_scroll()
+                div().flex_none().w_full().p(theme::GAP).pb_0().child(pane.w_full().gap_1().overflow_x_scroll())
             }
         }
     }
@@ -1121,13 +1147,16 @@ impl LiteApp {
             .gap_2()
             .text_sm()
             .cursor_pointer()
-            .border_color(theme.border)
+            .rounded(theme.radius)
             .map(|el| match self.prefs.tabs {
-                TabLayout::Vertical => el.w_full().border_l_2().border_b_1(),
-                TabLayout::Horizontal => el.min_w(px(120.)).max_w(px(260.)).border_r_1(),
+                TabLayout::Vertical => el.w_full(),
+                TabLayout::Horizontal => el.min_w(px(120.)).max_w(px(260.)),
             })
             .map(|el| match selected {
-                true => el.bg(theme.accent),
+                true => el.font_weight(FontWeight::SEMIBOLD).bg(match self.prefs.tabs {
+                    TabLayout::Vertical => theme::selected(cx),
+                    TabLayout::Horizontal => theme.background,
+                }),
                 false => el.text_color(theme.muted_foreground).hover(move |s| s.bg(hover)),
             })
             .child(look::method_tag(method))
@@ -1172,7 +1201,7 @@ impl LiteApp {
     }
 
     fn editor(&self, field: usize) -> Div {
-        div().flex_1().min_h_0().child(Editor::new(&self.fields[field].state).h_full())
+        div().flex_1().min_h_0().child(Editor::new(&self.fields[field].state).appearance(false).h_full())
     }
 
     fn params_tab(&self, request: &Request, cx: &mut Context<Self>) -> Div {
@@ -1286,10 +1315,11 @@ impl LiteApp {
             .child(if table { div().flex_1().min_h_0().child(self.env_table.clone()) } else { self.editor(ENV_TAB) })
     }
 
-    fn body_tab(&self, request: &Request, cx: &mut Context<Self>) -> Div {
+    /// Choix du type de corps, au bout des onglets.
+    fn body_menu(&self, request: &Request, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let kind = BodyType::of(request);
         let view = cx.entity();
-        let menu = Button::new("body-type").small().label(kind.label()).dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
+        Button::new("body-type").ghost().small().label(kind.label()).dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
             for (group, types) in BODY_TYPES {
                 menu = menu.label(group);
                 for choice in types {
@@ -1300,9 +1330,13 @@ impl LiteApp {
                 }
             }
             menu
-        });
+        })
+    }
+
+    fn body_tab(&self, request: &Request, cx: &mut Context<Self>) -> Div {
+        let kind = BodyType::of(request);
         let muted = cx.theme().muted_foreground;
-        let pane = v_flex().flex_1().min_h_0().gap_2().child(h_flex().flex_none().child(menu));
+        let pane = v_flex().flex_1().min_h_0().gap_2();
         match &request.body {
             Body::Form(_) | Body::Multipart(_) => pane.child(div().flex_1().min_h_0().child(self.form.clone())),
             Body::File(_) => pane.child(
@@ -1407,6 +1441,34 @@ impl LiteApp {
         }
     }
 
+    /// Méthode, URL et envoi, en un seul champ.
+    fn url_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let none = self.selected.is_none();
+        let focused = self.url.focus_handle(cx).is_focused(window);
+        // Le bouton suit l'arrondi du champ, bordure déduite.
+        let corner = theme.radius_lg - px(1.);
+        div().flex_none().w_full().p(theme::GAP).child(
+            theme::panel(cx)
+                .flex()
+                .items_center()
+                .h(px(42.))
+                .when(focused, |el| el.border_color(theme.ring))
+                .child(div().flex_none().w(px(112.)).child(Select::new(&self.method).appearance(false).disabled(none)))
+                .child(div().flex_none().w(px(1.)).h_full().bg(theme.border))
+                .child(div().flex_1().min_w_0().child(input::view(&self.url, &self.scope).appearance(false).disabled(none)))
+                .child(
+                    Button::new("send").primary().label("Envoyer").loading(self.sending).disabled(none)
+                        .rounded(ButtonRounded::None)
+                        .rounded_r(corner)
+                        .h_full()
+                        .px_6()
+                        .font_weight(FontWeight::BOLD)
+                        .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+                ),
+        )
+    }
+
     fn request_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match (self.tab, self.selected, self.request()) {
             (ENV_TAB, ..) => self.env_tab(cx),
@@ -1417,34 +1479,20 @@ impl LiteApp {
             (SCRIPTS_TAB, Some(_), _) => self.scripts_tab(cx),
             _ => div().flex_1().text_sm().child("Choisis une requête dans la liste de gauche."),
         };
-        v_flex()
-            .size_full()
-            .gap_2()
-            .p_2()
+        let body_menu = self.request().filter(|_| self.tab == BODY_TAB).map(|request| self.body_menu(request, cx));
+        div().size_full().p(theme::GAP).child(theme::panel(cx).flex().flex_col().size_full()
             .child(
-                h_flex()
-                    .gap_2()
-                    .child(div().w(px(110.)).child(Select::new(&self.method).disabled(self.selected.is_none())))
-                    .child(
-                        div().flex_1().min_w_0().child(input::view(&self.url, &self.scope).disabled(self.selected.is_none())),
-                    )
-                    .child(
-                        Button::new("send").primary().label("Envoyer").loading(self.sending)
-                            .disabled(self.selected.is_none())
-                            .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
-                    ),
-            )
-            .child(
-                TabBar::new("request-tabs").underline().small().menu(true).selected_index(TABS.iter().position(|(tab, _)| *tab == self.tab).unwrap_or(0))
+                TabBar::new("request-tabs").underline().flex_none().px_3().menu(true).selected_index(TABS.iter().position(|(tab, _)| *tab == self.tab).unwrap_or(0))
                     .children(TABS.iter().map(|(tab, label)| {
                         Tab::new().label(*label).when_some(self.content(*tab, cx).badge(cx), |tab, badge| tab.suffix(badge))
                     }))
                     .on_click(cx.listener(|this, index: &usize, _, cx| {
                         this.tab = TABS[*index].0;
                         cx.notify();
-                    })),
+                    }))
+                    .when_some(body_menu, |bar, menu| bar.suffix(div().flex_none().ml_1().pl_1().border_l_1().border_color(cx.theme().border).child(menu))),
             )
-            .child(content)
+            .child(v_flex().flex_1().min_h_0().p_2().child(content)))
     }
 
     fn response_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1454,7 +1502,7 @@ impl LiteApp {
         let status = match (self.sending, response) {
             (true, _) => div().child("Envoi…"),
             (_, Some(r)) => h_flex()
-                .gap_3()
+                .gap_4()
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
@@ -1495,16 +1543,9 @@ impl LiteApp {
             }
             _ => vec![],
         };
-        v_flex()
-            .size_full()
-            .gap_2()
-            .p_2()
-            .child(h_flex().h(px(32.)).text_sm().child(status))
-            .when_some(outcome.and_then(|o| o.error.clone()), |el, error| {
-                el.child(div().text_sm().text_color(cx.theme().danger).child(error))
-            })
+        div().size_full().p(theme::GAP).child(theme::panel(cx).flex().flex_col().size_full()
             .child(
-                TabBar::new("response-tabs").underline().small().selected_index(self.response_tab)
+                TabBar::new("response-tabs").underline().flex_none().px_3().selected_index(self.response_tab)
                     .child(Tab::new().label("Réponse"))
                     .child(
                         Tab::new().label("En-têtes")
@@ -1515,10 +1556,14 @@ impl LiteApp {
                     .on_click(cx.listener(|this, index: &usize, _, cx| {
                         this.response_tab = *index;
                         cx.notify();
-                    })),
+                    }))
+                    .suffix(status.flex_none().pl_3().text_sm().text_color(theme.muted_foreground)),
             )
-            .child(if self.response_tab == 0 {
-                div().flex_1().min_h_0().child(Editor::new(&self.response).h_full().readonly(true)).into_any_element()
+            .when_some(outcome.and_then(|o| o.error.clone()), |el, error| {
+                el.child(div().flex_none().px_3().pt_2().text_sm().text_color(theme.danger).child(error))
+            })
+            .child(v_flex().flex_1().min_h_0().p_2().child(if self.response_tab == 0 {
+                div().flex_1().min_h_0().child(Editor::new(&self.response).appearance(false).h_full().readonly(true)).into_any_element()
             } else {
                 v_flex()
                     .id("response-lines")
@@ -1530,37 +1575,48 @@ impl LiteApp {
                     .font_family(cx.theme().mono_font_family.clone())
                     .children(lines)
                     .into_any_element()
-            })
+            })))
     }
 }
 
 impl Render for LiteApp {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match self.config {
             Some(target) => self.config_pane(target, cx).into_any_element(),
-            None => h_resizable("request-response")
-                .child(resizable_panel().child(self.request_pane(cx)))
-                .child(resizable_panel().child(self.response_pane(cx)))
-                .into_any_element(),
+            None => {
+                // Un identifiant par disposition : les tailles réglées dans l'une ne s'appliquent pas à l'autre.
+                let group = match self.prefs.response {
+                    ResponseLayout::Below => v_resizable("request-over-response"),
+                    ResponseLayout::Beside => h_resizable("request-response"),
+                };
+                let panes = group
+                    .with_handle_appearance(look::resize_handle())
+                    .child(resizable_panel().child(self.request_pane(cx)))
+                    .child(resizable_panel().child(self.response_pane(cx)));
+                v_flex().size_full().child(self.url_bar(window, cx)).child(div().flex_1().min_h_0().child(panes)).into_any_element()
+            }
         };
         let opened = self.opened_pane(cx);
         let content = match self.prefs.tabs {
             TabLayout::Vertical => h_resizable("content-tabs")
+                .with_handle_appearance(look::resize_handle())
                 .child(resizable_panel().child(content))
-                .child(resizable_panel().size(px(190.)).child(opened))
+                .child(resizable_panel().size(px(210.)).child(opened))
                 .into_any_element(),
             TabLayout::Horizontal => {
                 v_flex().size_full().child(opened).child(div().flex_1().min_h_0().child(content)).into_any_element()
             }
         };
         let panes = h_resizable("panes")
-            .child(resizable_panel().size(px(260.)).child(self.sidebar(cx)))
+            .with_handle_appearance(look::resize_handle())
+            .child(resizable_panel().size(px(270.)).child(self.sidebar(cx)))
             .child(resizable_panel().child(content));
         v_flex()
             .size_full()
             .key_context("InsomniaLite")
             .track_focus(&self.focus)
-            .bg(cx.theme().background)
+            .p(theme::GAP)
+            .bg(theme::ground(cx))
             .text_color(cx.theme().foreground)
             .on_action(cx.listener(|this, _: &Send, window, cx| this.send(window, cx)))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save(window, cx)))
@@ -1607,9 +1663,7 @@ fn main() {
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, |window, cx| {
-            Theme::sync_system_appearance(Some(window), cx);
-            // L'ascenseur reste visible dès que le contenu dépasse.
-            Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
+            theme::install(window, cx);
             cx.new(|cx| LiteApp::new(path, window, cx))
         })
         .detach_and_log_err(cx);

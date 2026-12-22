@@ -21,7 +21,7 @@ pub fn watch(state: &Entity<InputState>, cx: &mut App) -> [Subscription; 2] {
 pub fn view(state: &Entity<InputState>, scope: &SharedScope) -> Input {
     let (scope, clicked) = (scope.clone(), state.clone());
     Input::new(state)
-        .token(move |token, _, _| look::variable_pill(token, &scope))
+        .token(move |token, _, cx| look::variable_pill(token, &scope, cx))
         .on_token_click(move |event, window, cx| edit(&clicked, event.range(), window, cx))
 }
 

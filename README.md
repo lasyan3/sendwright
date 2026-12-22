@@ -20,7 +20,9 @@ Dans Insomnia : exporter la collection au format **Insomnia v5** (YAML).
 ## Interface
 
 - Les requêtes ouvertes sont des onglets, verticaux à droite ou horizontaux en haut selon les préférences ; chacun garde sa dernière réponse. Clic du milieu ou `Ctrl+W` pour fermer.
-- Les variables sont en violet, ou en rouge si elles sont introuvables. Le survol affiche leur valeur et leur provenance ;
+- L'application suit le réglage clair ou sombre du système : thème Clarté en clair, Veilleuse en sombre.
+- Dans l'arbre, un dossier a un bandeau, un nom en gras et son nombre de requêtes.
+- Les variables sont en violet (en ambre en mode sombre), ou en rouge si elles sont introuvables. Le survol affiche leur valeur et leur provenance ;
   un clic sur une variable de l'URL permet de la modifier.
 - **Paramètres** : aperçu de l'URL envoyée (hors scripts et authentification) avec bouton de copie, import des paramètres
   écrits dans l'URL, modification en tableau ou en bloc (une ligne par entrée).
@@ -41,6 +43,7 @@ Le bouton en forme d'engrenage (`Ctrl+,`) ouvre les préférences, enregistrées
 `%APPDATA%\insomnia-lite\preferences.json` (`~/.config/insomnia-lite/preferences.json` hors Windows) :
 
 - `tabs` : `"vertical"` (par défaut) ou `"horizontal"`, disposition des requêtes ouvertes.
+- `response` : `"below"` (par défaut) ou `"beside"`, réponse sous la requête ou à sa droite.
 - `environment` : `"json"` (par défaut) ou `"table"`, affichage de l'environnement.
 - `collections` : pour chaque fichier ouvert, le tri choisi et la date du dernier envoi de chaque requête.
 
@@ -64,7 +67,7 @@ Insomnia ne voit les changements qu'après une réimportation du fichier.
 
 `src/model.rs` import · `src/render.rs` variables · `src/script.rs` et `assets/js/prelude.js` scripts ·
 `src/save.rs` enregistrement · `src/prefs.rs` préférences · `src/tree.rs` arborescence et tri · `src/edit.rs` types de corps, authentification et import d'URL · `src/http.rs` envoi · `src/pipeline.rs` déroulé · `src/vars.rs` valeur des variables affichées ·
-`src/main.rs` interface · `src/sidebar.rs` menu de gauche · `src/table.rs` tableau nom / valeur · `src/input.rs` champs à variables · `src/look.rs` couleurs, pastilles et indicateurs · `tests/end_to_end.rs` tests.
+`src/main.rs` interface · `src/sidebar.rs` menu de gauche · `src/table.rs` tableau nom / valeur · `src/input.rs` champs à variables · `src/look.rs` pastilles, icônes et indicateurs · `src/theme.rs` et `assets/theme.json` thème et panneaux · `tests/end_to_end.rs` tests.
 
 `assets/icon/icon.svg` est l'icône d'origine ; `icon.ico` en est tiré (16 à 256 px) et `build.rs` l'intègre à l'exécutable.
 
