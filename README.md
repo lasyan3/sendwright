@@ -17,6 +17,13 @@ Dans Insomnia : exporter la collection au format **Insomnia v5** (YAML).
 - Scripts `insomnia.*` / `pm.*` avant et après la requête (QuickJS) : environnements, `request`, `response`,
   `test`, `expect`, `sendRequest`, et `require` de chai, lodash, crypto-js, uuid, moment.
 
+## Interface
+
+- Les requêtes ouvertes sont des onglets verticaux à droite ; chacun garde sa dernière réponse. Clic du milieu ou `Ctrl+W` pour fermer.
+- Les variables sont en violet, ou en rouge si elles sont introuvables. Le survol affiche leur valeur et leur provenance ;
+  un clic sur une variable de l'URL permet de la modifier.
+- Un point ou un nombre signale les onglets qui contiennent des données (entrées désactivées non comptées).
+
 ## Enregistrement
 
 `Ctrl+S` réécrit le fichier ouvert, variables modifiées par les scripts comprises (donc aussi les jetons qu'ils y placent).
@@ -35,6 +42,9 @@ Insomnia ne voit les changements qu'après une réimportation du fichier.
 ## Code
 
 `src/model.rs` import · `src/render.rs` variables · `src/script.rs` et `assets/js/prelude.js` scripts ·
-`src/save.rs` enregistrement · `src/http.rs` envoi · `src/pipeline.rs` déroulé · `src/main.rs` interface · `tests/end_to_end.rs` tests.
+`src/save.rs` enregistrement · `src/http.rs` envoi · `src/pipeline.rs` déroulé · `src/vars.rs` valeur des variables affichées ·
+`src/main.rs` interface · `src/look.rs` couleurs, pastilles et indicateurs · `tests/end_to_end.rs` tests.
+
+`assets/icon/icon.svg` est l'icône d'origine ; `icon.ico` en est tiré (16 à 256 px) et `build.rs` l'intègre à l'exécutable.
 
 `assets/js/*.js` (hors `prelude.js`) sont les bibliothèques npm du même nom, regroupées avec esbuild.

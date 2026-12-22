@@ -1,13 +1,19 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Interface GPUI. Usage : `insomnia-lite [export.yaml]`.
+mod look;
+
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, Theme,
+    ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _, Theme,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Editor, EditorState, Input, InputEvent, InputState},
+    input::{
+        Editor, EditorState, InlineToken, Input, InputContent, InputEvent, InputState, RangeDecoration,
+        RangeDecorationCollection, RangeDecorationStyle, TextDecoration, TextDecorationCollection,
+    },
     resizable::{h_resizable, resizable_panel},
     select::{Select, SelectEvent, SelectState},
     tab::{Tab, TabBar},
+    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -17,14 +23,24 @@ use insomnia_lite::{
     model::{Body, Collection, Kind, Pair},
     pipeline::{self, Outcome},
     save::Document,
+    vars::{Scope, tags},
 };
-use std::{collections::HashSet, path::PathBuf};
+use look::{Content, Method, SharedScope};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+};
 
-actions!(insomnia_lite, [Send, Open, Save]);
+actions!(insomnia_lite, [Send, Open, Save, CloseTab]);
 
 const METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
-const TABS: [&str; 6] = ["Corps", "Paramètres", "En-têtes", "Script avant", "Script après", "Environnement"];
+const TABS: [&str; 6] = ["Corps", "Paramètres", "En-têtes", "Script avant", "Script après", "Env."];
 const ENV_TAB: usize = 5;
+/// Onglets dont le texte peut contenir des variables `{{ … }}`.
+const TEMPLATED: [usize; 4] = [0, 1, 2, ENV_TAB];
 /// Au-delà, seul le début de la réponse est affiché (la réponse complète reste accessible aux scripts).
 const MAX_SHOWN: usize = 5 * 1024 * 1024;
 
@@ -32,12 +48,31 @@ const MAX_SHOWN: usize = 5 * 1024 * 1024;
 struct Field {
     state: Entity<EditorState>,
     loaded: SharedString,
+    variable_text: TextDecorationCollection,
+    variable_background: RangeDecorationCollection,
 }
 
 impl Field {
     fn new(language: &'static str, window: &mut Window, cx: &mut Context<LiteApp>) -> Self {
         let state = cx.new(|cx| EditorState::new(window, cx).language(language).line_number(true));
-        Self { state, loaded: SharedString::default() }
+        let (variable_text, variable_background) = state.update(cx, |s, cx| {
+            (s.create_decorations_collection(vec![], cx), s.create_range_decorations_collection(vec![], cx))
+        });
+        Self { state, loaded: SharedString::default(), variable_text, variable_background }
+    }
+
+    /// Colore les variables du texte, en rouge si elles sont introuvables.
+    fn highlight(&self, scope: &Scope, cx: &mut App) {
+        let text = self.state.read(cx).value();
+        let (mut texts, mut backgrounds) = (vec![], vec![]);
+        for range in tags(&text) {
+            let known = scope.resolve(&text[range.clone()]).value.is_ok();
+            let color: Hsla = rgb(if known { look::KNOWN } else { look::UNKNOWN }).into();
+            texts.push(TextDecoration::new(range.clone(), HighlightStyle { color: Some(color), ..Default::default() }));
+            backgrounds.push(RangeDecoration::new(range).with_style(RangeDecorationStyle::Fill).with_color(color.opacity(0.18)));
+        }
+        self.variable_text.set(texts, cx);
+        self.variable_background.set(backgrounds, cx);
     }
 
     fn load(&mut self, text: String, window: &mut Window, cx: &mut Context<LiteApp>) {
@@ -54,6 +89,13 @@ impl Field {
     }
 }
 
+/// Dernier envoi d'une requête ouverte, conservé tant que son onglet existe.
+struct Sent {
+    outcome: Outcome,
+    /// Corps de la réponse mis en forme.
+    shown: SharedString,
+}
+
 struct LiteApp {
     client: Client,
     collection: Collection,
@@ -62,22 +104,28 @@ struct LiteApp {
     dirty: bool,
     /// Une question est affichée : évite d'en empiler une seconde.
     asking: bool,
+    /// Requêtes ouvertes, dans l'ordre des onglets.
+    opened: Vec<usize>,
     selected: Option<usize>,
     env: usize,
     tab: usize,
     response_tab: usize,
     sending: bool,
-    outcome: Option<Outcome>,
+    sent: HashMap<usize, Sent>,
     message: Option<SharedString>,
     expanded: HashSet<usize>,
     /// Lignes visibles de l'arbre : nœud et profondeur.
     rows: Vec<(usize, usize)>,
-    method: Entity<SelectState<Vec<SharedString>>>,
+    method: Entity<SelectState<Vec<Method>>>,
     env_select: Entity<SelectState<Vec<SharedString>>>,
     url: Entity<InputState>,
     /// Même ordre que `TABS`.
     fields: [Field; 6],
     response: Entity<EditorState>,
+    scope: SharedScope,
+    icon: Arc<Image>,
+    /// Focus par défaut : sans lui, les raccourcis attendent un clic dans un champ.
+    focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -122,19 +170,36 @@ fn size(bytes: usize) -> String {
 
 impl LiteApp {
     fn new(path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let methods: Vec<SharedString> = METHODS.iter().map(|m| (*m).into()).collect();
+        let methods: Vec<Method> = METHODS.iter().map(|m| Method((*m).into())).collect();
         let method = cx.new(|cx| SelectState::new(methods, Some(IndexPath::new(0)), window, cx));
         let env_select = cx.new(|cx| SelectState::new(Vec::<SharedString>::new(), None, window, cx));
         let url = cx.new(|cx| InputState::new(window, cx).placeholder("https://…"));
         let fields = ["json", "text", "text", "javascript", "javascript", "json"].map(|l| Field::new(l, window, cx));
         let response = cx.new(|cx| EditorState::new(window, cx).language("json").line_number(true));
+        let scope: SharedScope = Rc::new(RefCell::new(Scope::new(&Collection::default(), None, 0, None)));
+        for i in TEMPLATED {
+            let hover = Rc::new(look::VariableHover(scope.clone()));
+            fields[i].state.update(cx, |s, _| s.lsp_mut().hover_provider = Some(hover));
+        }
         let mut subscriptions = vec![
             cx.subscribe_in(&url, window, |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.send(window, cx),
                 InputEvent::Change => this.set_dirty(true, cx),
+                InputEvent::Blur => this.leave_variable(cx),
                 _ => {}
             }),
-            cx.subscribe(&method, |this, _, _: &SelectEvent<Vec<SharedString>>, cx| this.set_dirty(true, cx)),
+            // Suit la saisie et le curseur : une variable redevient une pastille dès que le curseur en sort.
+            cx.observe(&url, |this, _, cx| this.mark_url(cx)),
+            cx.subscribe(&method, |this, select, _: &SelectEvent<Vec<Method>>, cx| {
+                // Reporté aussitôt pour que la liste et l'onglet changent de couleur.
+                if let (Some(index), Some(method)) = (this.selected, select.read(cx).selected_value().cloned())
+                    && let Kind::Request(r) = &mut this.collection.nodes[index].kind
+                {
+                    r.method = method.to_string();
+                }
+                this.set_dirty(true, cx);
+                cx.notify();
+            }),
             cx.subscribe_in(&env_select, window, |this, select, _: &SelectEvent<Vec<SharedString>>, window, cx| {
                 let Some(index) = select.read(cx).selected_index(cx) else { return };
                 if this.commit(cx) {
@@ -147,10 +212,17 @@ impl LiteApp {
                 cx.notify();
             }),
         ];
-        subscriptions.extend(fields.iter().map(|field| {
-            cx.subscribe(&field.state, |this, _, event: &InputEvent, cx| {
+        subscriptions.extend(fields.iter().enumerate().map(|(i, field)| {
+            cx.subscribe(&field.state, move |this, _, event: &InputEvent, cx| {
                 if let InputEvent::Change = event {
                     this.set_dirty(true, cx);
+                    if i == ENV_TAB {
+                        this.refresh_scope(cx);
+                    } else if TEMPLATED.contains(&i) {
+                        this.fields[i].highlight(&this.scope.borrow(), cx);
+                    }
+                    // Les indicateurs des onglets suivent la saisie.
+                    cx.notify();
                 }
             })
         }));
@@ -170,12 +242,13 @@ impl LiteApp {
             document: None,
             dirty: false,
             asking: false,
+            opened: vec![],
             selected: None,
             env: 0,
             tab: 0,
             response_tab: 0,
             sending: false,
-            outcome: None,
+            sent: HashMap::new(),
             message: None,
             expanded: HashSet::new(),
             rows: vec![],
@@ -184,8 +257,12 @@ impl LiteApp {
             url,
             fields,
             response,
+            scope,
+            icon: look::app_icon(),
+            focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
+        this.focus.focus(window, cx);
         match path {
             Some(path) => this.load(path, window, cx),
             None => this.message = Some("Ouvre un export Insomnia v5 (.yaml) pour commencer.".into()),
@@ -297,8 +374,9 @@ impl LiteApp {
                 self.document = Some(document);
                 self.collection = collection;
                 self.dirty = false;
-                self.selected = None;
-                self.outcome = None;
+                self.opened.clear();
+                self.sent.clear();
+                self.clear_request(window, cx);
                 self.message = None;
                 self.env = 0;
                 self.expanded = self.collection.roots.iter().copied().collect();
@@ -380,6 +458,98 @@ impl LiteApp {
     fn load_env(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.collection.envs.get(self.env).and_then(|e| serde_json::to_string_pretty(&e.data).ok());
         self.fields[ENV_TAB].load(text.unwrap_or_default(), window, cx);
+        self.refresh_scope(cx);
+    }
+
+    /// Recalcule les variables visibles, puis leur affichage partout.
+    fn refresh_scope(&mut self, cx: &mut Context<Self>) {
+        let live = serde_json::from_str(&self.fields[ENV_TAB].state.read(cx).value()).ok();
+        *self.scope.borrow_mut() = Scope::new(&self.collection, self.selected, self.env, live);
+        for i in TEMPLATED {
+            self.fields[i].highlight(&self.scope.borrow(), cx);
+        }
+        self.mark_url(cx);
+        // Une pastille inchangée peut avoir une nouvelle valeur.
+        self.url.update(cx, |_, cx| cx.notify());
+    }
+
+    /// Affiche les variables de l'URL en pastilles, sauf celle où se trouve le curseur.
+    fn mark_url(&mut self, cx: &mut Context<Self>) {
+        self.url.update(cx, |s, cx| {
+            let text = s.value();
+            let selection = s.selected_range();
+            let inside = |r: &std::ops::Range<usize>, at: usize| r.start < at && at < r.end;
+            let mut content = InputContent::new(text.clone());
+            for range in tags(&text) {
+                if inside(&range, selection.start) || inside(&range, selection.end) {
+                    continue;
+                }
+                let tag = text[range.clone()].to_owned();
+                let label = tag[2..tag.len() - 2].trim().to_owned();
+                let token = InlineToken::new(tag.clone(), tag).with_label(label);
+                if let Ok(marked) = content.clone().with_token(range, token) {
+                    content = marked;
+                }
+            }
+            // Refusé pendant une composition au clavier : la prochaine modification réessaie.
+            s.set_tokens(content, cx).ok();
+        });
+    }
+
+    /// Remplace une pastille par son texte, sélectionné, pour la modifier.
+    fn edit_variable(&mut self, range: std::ops::Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.url.update(cx, |s, cx| {
+            s.set_tokens(InputContent::new(s.value()), cx).ok();
+            let tag = s.value()[range.clone()].to_owned();
+            let inner = &tag[2..tag.len() - 2];
+            let start = range.start + 2 + inner.len() - inner.trim_start().len();
+            s.set_selected_range(start..start + inner.trim().len(), cx);
+            s.focus(window, cx);
+        });
+    }
+
+    /// En quittant l'URL, sort le curseur d'une variable en cours de modification.
+    fn leave_variable(&mut self, cx: &mut Context<Self>) {
+        self.url.update(cx, |s, cx| {
+            let at = s.selected_range();
+            if let Some(tag) = tags(&s.value()).into_iter().find(|r| r.start < at.end && at.start < r.end) {
+                s.set_selected_range(tag.end..tag.end, cx);
+            }
+        });
+    }
+
+    /// Vide les champs de la requête, quand aucune n'est affichée.
+    fn clear_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected = None;
+        for field in &mut self.fields[..ENV_TAB] {
+            field.load(String::new(), window, cx);
+        }
+        self.url.update(cx, |s, cx| s.set_value("", window, cx));
+        self.response.update(cx, |s, cx| s.set_value("", window, cx));
+        self.refresh_scope(cx);
+    }
+
+    fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(position) = self.opened.iter().position(|i| *i == index) else { return };
+        // Pendant un envoi, la réponse a besoin de son onglet.
+        if self.sending {
+            return;
+        }
+        if self.selected == Some(index) {
+            let next = self.opened.get(position + 1).or_else(|| self.opened[..position].last()).copied();
+            match next {
+                Some(next) => self.select(next, window, cx),
+                None if self.commit(cx) => self.clear_request(window, cx),
+                None => {}
+            }
+            // Un environnement invalide empêche de quitter la requête.
+            if self.selected == Some(index) {
+                return;
+            }
+        }
+        self.opened.remove(position);
+        self.sent.remove(&index);
+        cx.notify();
     }
 
     fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -396,21 +566,25 @@ impl LiteApp {
         let texts = [body, to_lines(&r.params), to_lines(&node.headers), node.scripts.pre.clone(), node.scripts.after.clone()];
         let (method, url) = (r.method.clone(), r.url.clone());
         self.selected = Some(index);
-        self.outcome = None;
+        if !self.opened.contains(&index) {
+            self.opened.push(index);
+        }
         for (field, text) in self.fields.iter_mut().zip(texts) {
             field.load(text, window, cx);
         }
         self.url.update(cx, |s, cx| s.set_value(url, window, cx));
         self.method.update(cx, |s, cx| {
-            let mut methods: Vec<SharedString> = METHODS.iter().map(|m| (*m).into()).collect();
+            let mut methods: Vec<Method> = METHODS.iter().map(|m| Method((*m).into())).collect();
             if !METHODS.contains(&method.as_str()) {
-                methods.push(method.clone().into());
+                methods.push(Method(method.clone().into()));
             }
-            let row = methods.iter().position(|m| m.as_ref() == method).unwrap_or(0);
+            let row = methods.iter().position(|m| m.0.as_ref() == method).unwrap_or(0);
             s.set_items(methods, window, cx);
             s.set_selected_index(Some(IndexPath::new(row)), window, cx);
         });
-        self.response.update(cx, |s, cx| s.set_value("", window, cx));
+        let shown = self.sent.get(&index).map(|s| s.shown.clone()).unwrap_or_default();
+        self.response.update(cx, |s, cx| s.set_value(shown, window, cx));
+        self.refresh_scope(cx);
         cx.notify();
     }
 
@@ -471,7 +645,7 @@ impl LiteApp {
         let work = cx.background_spawn(async move {
             let outcome = pipeline::run(&collection, node, env, &client);
             let shown = outcome.response.as_ref().map(|r| pretty(&r.body)).unwrap_or_default();
-            (outcome, shown)
+            (outcome, SharedString::from(shown))
         });
         cx.spawn_in(window, async move |this, cx| {
             let (mut outcome, shown) = work.await;
@@ -486,8 +660,8 @@ impl LiteApp {
                     this.load_env(window, cx);
                 }
                 this.response_tab = if outcome.response.is_none() { 2 } else { 0 };
-                this.response.update(cx, |s, cx| s.set_value(shown, window, cx));
-                this.outcome = Some(outcome);
+                this.response.update(cx, |s, cx| s.set_value(shown.clone(), window, cx));
+                this.sent.insert(node, Sent { outcome, shown });
                 this.sending = false;
                 cx.notify();
             })
@@ -504,14 +678,19 @@ impl LiteApp {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).truncate().child(self.collection.name.clone()))
+                    .child(img(self.icon.clone()).flex_none().size(px(22.)))
+                    .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).truncate().child(self.collection.name.clone())),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
                     .child(
-                        Button::new("save").small().label(if self.dirty { "Enregistrer •" } else { "Enregistrer" })
+                        Button::new("save").small().flex_1().label(if self.dirty { "Enregistrer •" } else { "Enregistrer" })
                             .disabled(!self.dirty || self.document.is_none())
                             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                     )
                     .child(
-                        Button::new("open").small().label("Ouvrir…").disabled(self.sending)
+                        Button::new("open").small().flex_1().label("Ouvrir…").disabled(self.sending)
                             .on_click(cx.listener(|this, _, window, cx| this.open(window, cx))),
                     ),
             )
@@ -538,12 +717,23 @@ impl LiteApp {
     fn row(&self, row: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let (index, depth) = self.rows[row];
         let node = &self.collection.nodes[index];
-        let tag = match &node.kind {
-            Kind::Request(r) => r.method.clone(),
-            Kind::Folder { .. } => if self.expanded.contains(&index) { "▾" } else { "▸" }.into(),
-            Kind::Unsupported => "—".into(),
-        };
         let theme = cx.theme();
+        let tag = match &node.kind {
+            Kind::Request(r) => look::method_tag(&r.method),
+            Kind::Folder { .. } => {
+                let (chevron, folder) = match self.expanded.contains(&index) {
+                    true => (IconName::ChevronDown, IconName::FolderOpen),
+                    false => (IconName::ChevronRight, IconName::Folder),
+                };
+                h_flex()
+                    .flex_none()
+                    .gap_1()
+                    .text_color(theme.muted_foreground)
+                    .child(Icon::new(chevron).size(px(12.)))
+                    .child(Icon::new(folder).size(px(15.)))
+            }
+            Kind::Unsupported => look::method_tag("—"),
+        };
         let hover = theme.accent;
         h_flex()
             .id(row)
@@ -556,9 +746,80 @@ impl LiteApp {
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .when(self.selected == Some(index), |el| el.bg(theme.accent))
-            .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(tag))
+            .child(tag)
             .child(div().flex_1().min_w_0().truncate().child(node.name.clone()))
             .on_click(cx.listener(move |this, _, window, cx| this.click_row(index, window, cx)))
+    }
+
+    /// Requêtes ouvertes, en onglets verticaux.
+    fn opened_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tabs: Vec<_> = self.opened.iter().map(|index| self.opened_tab(*index, cx).into_any_element()).collect();
+        v_flex().id("opened").size_full().overflow_y_scroll().children(tabs)
+    }
+
+    fn opened_tab(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let node = &self.collection.nodes[index];
+        let method = match &node.kind {
+            Kind::Request(r) => r.method.as_str(),
+            _ => "—",
+        };
+        let selected = self.selected == Some(index);
+        let hover = theme.accent;
+        let mut path: Vec<&str> = self.collection.ancestors(index).into_iter().map(|i| self.collection.nodes[i].name.as_str()).collect();
+        path.push(&node.name);
+        let path = SharedString::from(path.join(" / "));
+        let group = SharedString::from(format!("opened-{index}"));
+        h_flex()
+            .id(("opened", index))
+            .group(group.clone())
+            .flex_none()
+            .w_full()
+            .h(px(34.))
+            .pl_2()
+            .pr_1()
+            .gap_2()
+            .text_sm()
+            .cursor_pointer()
+            .border_l_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .map(|el| match selected {
+                true => el.bg(theme.accent),
+                false => el.text_color(theme.muted_foreground).hover(move |s| s.bg(hover)),
+            })
+            .child(look::method_tag(method))
+            .child(div().flex_1().min_w_0().truncate().child(node.name.clone()))
+            .child(
+                div().when(!selected, |el| el.invisible().group_hover(group, |s| s.visible())).child(
+                    Button::new(("close", index)).ghost().xsmall().icon(IconName::Close).disabled(self.sending).on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.close_tab(index, window, cx);
+                        }),
+                    ),
+                ),
+            )
+            .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
+            .on_click(cx.listener(move |this, _, window, cx| this.select(index, window, cx)))
+            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close_tab(index, window, cx)))
+    }
+
+    /// Ce que contient l'onglet `tab` de la requête, saisie en cours comprise.
+    fn content(&self, tab: usize, cx: &App) -> Content {
+        let text = self.fields[tab].state.read(cx).value();
+        let enabled = |text: &str| from_lines(text).iter().filter(|p| !p.disabled).count();
+        let body = self.selected.and_then(|i| match &self.collection.nodes[i].kind {
+            Kind::Request(r) => Some(&r.body),
+            _ => None,
+        });
+        match (tab, body) {
+            (0, Some(Body::Multipart(parts))) => Content::count(parts.iter().filter(|p| !p.disabled).count()),
+            (0, Some(Body::File(_))) => Content::Some,
+            (0, Some(Body::Form(_))) | (1 | 2, _) => Content::count(enabled(&text)),
+            (ENV_TAB, _) => Content::present(!matches!(text.trim(), "" | "{}")),
+            _ => Content::present(!text.trim().is_empty()),
+        }
     }
 
     fn request_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -570,6 +831,10 @@ impl LiteApp {
             },
             _ => None,
         });
+        let locked = match self.selected {
+            None if self.tab != ENV_TAB => Some("Choisis une requête dans la liste de gauche.".into()),
+            _ => locked.filter(|_| self.tab == 0),
+        };
         let hint = matches!(self.tab, 1 | 2).then_some("Une ligne par entrée : « nom: valeur ». « # » en début de ligne la désactive.");
         v_flex()
             .size_full()
@@ -578,8 +843,23 @@ impl LiteApp {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().w(px(110.)).child(Select::new(&self.method)))
-                    .child(div().flex_1().child(Input::new(&self.url)))
+                    .child(div().w(px(110.)).child(Select::new(&self.method).disabled(self.selected.is_none())))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.url)
+                                .disabled(self.selected.is_none())
+                                .token({
+                                    let scope = self.scope.clone();
+                                    move |token, _, _| look::variable_pill(token, &scope)
+                                })
+                                .on_token_click({
+                                    let view = cx.entity();
+                                    move |event, window, cx| {
+                                        view.update(cx, |this, cx| this.edit_variable(event.range(), window, cx));
+                                    }
+                                }),
+                        ),
+                    )
                     .child(
                         Button::new("send").primary().label("Envoyer").loading(self.sending)
                             .disabled(self.selected.is_none())
@@ -587,8 +867,10 @@ impl LiteApp {
                     ),
             )
             .child(
-                TabBar::new("request-tabs").underline().selected_index(self.tab)
-                    .children(TABS.map(|t| Tab::new().label(t)))
+                TabBar::new("request-tabs").underline().small().menu(true).selected_index(self.tab)
+                    .children(TABS.iter().enumerate().map(|(i, t)| {
+                        Tab::new().label(*t).when_some(self.content(i, cx).badge(cx), |tab, badge| tab.suffix(badge))
+                    }))
                     .on_click(cx.listener(|this, index: &usize, _, cx| {
                         this.tab = *index;
                         cx.notify();
@@ -597,7 +879,7 @@ impl LiteApp {
             .when_some(hint, |el, hint| {
                 el.child(div().text_xs().text_color(cx.theme().muted_foreground).child(hint))
             })
-            .child(match locked.filter(|_| self.tab == 0) {
+            .child(match locked {
                 Some(text) => div().flex_1().text_sm().child(text),
                 None => div().flex_1().min_h_0().child(Editor::new(&self.fields[self.tab].state).h_full()),
             })
@@ -605,7 +887,7 @@ impl LiteApp {
 
     fn response_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let outcome = self.outcome.as_ref();
+        let outcome = self.selected.and_then(|i| self.sent.get(&i)).map(|s| &s.outcome);
         let response = outcome.and_then(|o| o.response.as_ref());
         let status = match (self.sending, response) {
             (true, _) => div().child("Envoi…"),
@@ -660,10 +942,14 @@ impl LiteApp {
                 el.child(div().text_sm().text_color(cx.theme().danger).child(error))
             })
             .child(
-                TabBar::new("response-tabs").underline().selected_index(self.response_tab)
+                TabBar::new("response-tabs").underline().small().selected_index(self.response_tab)
                     .child(Tab::new().label("Réponse"))
-                    .child(Tab::new().label("En-têtes"))
-                    .child(Tab::new().label(if total > 0 { format!("Console et tests ({passed}/{total})") } else { "Console et tests".into() }))
+                    .child(
+                        Tab::new().label("En-têtes")
+                            .when_some(Content::count(response.map_or(0, |r| r.headers.len())).badge(cx), |tab, badge| tab.suffix(badge)),
+                    )
+                    .child(Tab::new().label(if total > 0 { format!("Console et tests ({passed}/{total})") } else { "Console et tests".into() })
+                        .when_some(Content::count(outcome.map_or(0, |o| o.logs.len())).badge(cx), |tab, badge| tab.suffix(badge)))
                     .on_click(cx.listener(|this, index: &usize, _, cx| {
                         this.response_tab = *index;
                         cx.notify();
@@ -691,20 +977,27 @@ impl Render for LiteApp {
         v_flex()
             .size_full()
             .key_context("InsomniaLite")
+            .track_focus(&self.focus)
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .on_action(cx.listener(|this, _: &Send, window, cx| this.send(window, cx)))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save(window, cx)))
             .on_action(cx.listener(|this, _: &Open, window, cx| this.open(window, cx)))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                if let Some(index) = this.selected {
+                    this.close_tab(index, window, cx);
+                }
+            }))
             .when_some(self.message.clone(), |el, message| {
                 el.child(div().p_2().text_sm().text_color(cx.theme().warning).child(message))
             })
             .child(
                 div().flex_1().min_h_0().child(
                     h_resizable("panes")
-                        .child(resizable_panel().size(px(280.)).child(self.sidebar(cx)))
+                        .child(resizable_panel().size(px(260.)).child(self.sidebar(cx)))
                         .child(resizable_panel().child(self.request_pane(cx)))
-                        .child(resizable_panel().child(self.response_pane(cx))),
+                        .child(resizable_panel().child(self.response_pane(cx)))
+                        .child(resizable_panel().size(px(190.)).child(self.opened_pane(cx))),
                 ),
             )
     }
@@ -718,6 +1011,7 @@ fn main() {
             KeyBinding::new("ctrl-enter", Send, None),
             KeyBinding::new("ctrl-o", Open, None),
             KeyBinding::new("ctrl-s", Save, None),
+            KeyBinding::new("ctrl-w", CloseTab, None),
         ]);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

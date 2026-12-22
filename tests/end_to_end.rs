@@ -284,3 +284,38 @@ collection:
     assert!(document.changed_on_disk());
     std::fs::remove_file(&path).unwrap();
 }
+
+#[test]
+fn variables_show_their_value_and_origin() {
+    use insomnia_lite::vars::{Scope, tags};
+    let text = "{{ _.a }}/é{x}{{b}}{% now %}{{ open\n}}";
+    let found: Vec<_> = tags(text).into_iter().map(|r| &text[r]).collect();
+    assert_eq!(found, ["{{ _.a }}", "{{b}}", "{% now %}"]);
+
+    let c = collection("environments:
+  name: Base
+  data: { host: HOST, who: base, url: '{{ _.host }}/x', list: { a: 1 } }
+  subEnvironments: [{ name: Dev, data: { who: dev } }]
+collection:
+  - name: Folder
+    meta: { id: fld_1 }
+    environment: { who: folder }
+    children: [{ name: r, method: GET, url: a, meta: { id: req_1 } }]
+");
+    let show = |node, env, live, tag| {
+        let v = Scope::new(&c, node, env, live).resolve(tag);
+        (v.label, v.value, v.origin)
+    };
+    let who = |node, env| show(node, env, None, "{{ _.who }}");
+    let ok = |value: &str, origin: &str| ("_.who".to_owned(), Ok(value.to_owned()), Some(origin.to_owned()));
+    assert_eq!(who(None, 0), ok("base", "environnement de base"));
+    assert_eq!(who(None, 1), ok("dev", "environnement « Dev »"));
+    assert_eq!(who(Some(find(&c, "r")), 1), ok("folder", "dossier « Folder »"));
+    // La saisie en cours remplace l'environnement affiché.
+    let live = json!({ "who": "typed" }).as_object().cloned();
+    assert_eq!(show(None, 1, live, "{{ _.who }}"), ok("typed", "environnement « Dev »"));
+    assert!(show(None, 0, None, "{{ _.url }}").1.unwrap().ends_with("/x"));
+    assert_eq!(show(None, 0, None, "{{ _['list'].a }}").2.unwrap(), "environnement de base");
+    let missing = show(None, 0, None, "{{ _.nope }}");
+    assert!(missing.1.unwrap_err().contains("introuvable") && missing.2.is_none());
+}

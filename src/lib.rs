@@ -5,3 +5,4 @@ pub mod pipeline;
 pub mod render;
 pub mod save;
 pub mod script;
+pub mod vars;
