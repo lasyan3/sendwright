@@ -282,7 +282,7 @@ impl Run<'_> {
 }
 
 /// Vrai si l'authentification s'applique ; sinon celle du parent est utilisée.
-pub(crate) fn is_active(auth: &Value) -> bool {
+pub fn is_active(auth: &Value) -> bool {
     auth["type"].as_str().is_some_and(|t| !t.is_empty()) && auth["disabled"] != true
 }
 

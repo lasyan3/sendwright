@@ -2,10 +2,11 @@
 //! Interface GPUI. Usage : `insomnia-lite [export.yaml]`.
 mod input;
 mod look;
+mod sidebar;
 mod table;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _, Theme,
+    ActiveTheme as _, Disableable as _, IconName, IndexPath, Sizable as _, Theme,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     clipboard::Clipboard,
@@ -18,6 +19,7 @@ use gpui_kit::component::{
     popover::Popover,
     radio::{Radio, RadioGroup},
     resizable::{h_resizable, resizable_panel},
+    scroll::ScrollbarMode,
     select::{Select, SelectEvent, SelectState},
     tab::{Tab, TabBar},
     tooltip::Tooltip,
@@ -43,26 +45,29 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
+use sidebar::Rename;
 use table::{Edited, Table};
 
 actions!(insomnia_lite, [Send, Open, Save, CloseTab, EditPreferences]);
 
 const METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
-/// Onglets de la requête, dans l'ordre d'affichage. Les six premiers numéros sont aussi ceux de `fields`.
-const TABS: [(usize, &str); 7] = [
-    (BODY_TAB, "Corps"),
+/// Onglets de la requête, dans l'ordre d'affichage. Les numéros sont aussi ceux de `fields`, sauf `AUTH_TAB`.
+const TABS: [(usize, &str); 6] = [
     (PARAMS_TAB, "Paramètres"),
+    (BODY_TAB, "Corps"),
     (AUTH_TAB, "Auth"),
     (HEADERS_TAB, "En-têtes"),
-    (3, "Script avant"),
-    (4, "Script après"),
+    (SCRIPTS_TAB, "Scripts"),
     (ENV_TAB, "Env."),
 ];
 const BODY_TAB: usize = 0;
 const PARAMS_TAB: usize = 1;
 const HEADERS_TAB: usize = 2;
+const SCRIPTS_TAB: usize = 3;
 const ENV_TAB: usize = 5;
 const AUTH_TAB: usize = 7;
+/// Éditeurs de l'onglet Scripts.
+const SCRIPTS: [(usize, &str); 2] = [(SCRIPTS_TAB, "Avant la requête"), (4, "Après la réponse")];
 /// Éditeur des variables GraphQL, affiché sous le corps.
 const VARIABLES: usize = 6;
 /// Éditeurs dont le texte peut contenir des variables `{{ … }}`.
@@ -130,6 +135,13 @@ struct AuthField {
     _subscriptions: Vec<Subscription>,
 }
 
+/// Élément dont on règle l'authentification.
+#[derive(Clone, Copy, PartialEq)]
+enum Target {
+    Root,
+    Node(usize),
+}
+
 struct LiteApp {
     client: Client,
     collection: Collection,
@@ -148,16 +160,26 @@ struct LiteApp {
     sent: HashMap<usize, Sent>,
     message: Option<SharedString>,
     expanded: HashSet<usize>,
-    /// Lignes visibles de l'arbre : nœud et profondeur.
-    rows: Vec<(usize, usize)>,
+    /// Lignes visibles de l'arbre : nœud (`None` pour la racine) et profondeur.
+    rows: Vec<(Option<usize>, usize)>,
+    rows_scroll: UniformListScrollHandle,
+    rename: Option<Rename>,
+    /// Dossier ou racine dont les réglages remplacent la requête à l'écran.
+    config: Option<Target>,
     method: Entity<SelectState<Vec<Method>>>,
     env_select: Entity<SelectState<Vec<SharedString>>>,
     url: Entity<InputState>,
     /// Corps, paramètres en bloc, en-têtes, scripts, environnement et variables GraphQL.
     fields: [Field; 7],
     params: Entity<Table>,
-    /// Paramètres modifiés en texte plutôt que dans le tableau.
-    bulk: bool,
+    headers: Entity<Table>,
+    /// Onglets modifiés en texte plutôt que dans le tableau.
+    bulk: HashSet<usize>,
+    env_table: Entity<Table>,
+    /// Raison pour laquelle le tableau de l'environnement ne peut pas être repris.
+    env_error: Option<SharedString>,
+    /// Éditeur affiché dans l'onglet Scripts.
+    script: usize,
     form: Entity<Table>,
     body_file: Entity<InputState>,
     /// Le corps est affiché en deux éditeurs : requête et variables GraphQL.
@@ -168,6 +190,8 @@ struct LiteApp {
     icon: Arc<Image>,
     prefs: Preferences,
     prefs_open: bool,
+    /// Faux si le fichier de préférences est illisible : seul un choix de l'utilisateur le remplace.
+    prefs_readable: bool,
     opened_scroll: ScrollHandle,
     /// Focus par défaut : sans lui, les raccourcis attendent un clic dans un champ.
     focus: FocusHandle,
@@ -231,6 +255,8 @@ impl LiteApp {
             fields[i].state.update(cx, |s, _| s.lsp_mut().hover_provider = Some(hover));
         }
         let params = cx.new(|_| Table::new(scope.clone()));
+        let headers = cx.new(|_| Table::new(scope.clone()));
+        let env_table = cx.new(|_| Table::new(scope.clone()));
         let form = cx.new(|_| Table::new(scope.clone()));
         let body_file = cx.new(|cx| InputState::new(window, cx).placeholder("chemin du fichier"));
         let mut subscriptions = vec![
@@ -245,7 +271,25 @@ impl LiteApp {
             }),
             cx.subscribe(&params, |this, table, _: &Edited, cx| {
                 let params = edit::pairs(&table.read(cx).parts());
-                this.edit_request(cx, |r| r.params = params);
+                this.edit_pairs(PARAMS_TAB, params, cx);
+            }),
+            cx.subscribe(&headers, |this, table, _: &Edited, cx| {
+                let headers = edit::pairs(&table.read(cx).parts());
+                this.edit_pairs(HEADERS_TAB, headers, cx);
+            }),
+            cx.subscribe_in(&env_table, window, |this, table, _: &Edited, window, cx| {
+                match table.read(cx).vars() {
+                    // Le texte JSON reste la référence : le tableau ne fait que le réécrire.
+                    Ok(vars) => {
+                        this.env_error = None;
+                        let text = serde_json::to_string_pretty(&vars).unwrap_or_default();
+                        this.fields[ENV_TAB].state.update(cx, |s, cx| s.set_value(text, window, cx));
+                        this.refresh_scope(cx);
+                    }
+                    Err(e) => this.env_error = Some(e.into()),
+                }
+                this.dirty = true;
+                cx.notify();
             }),
             cx.subscribe(&form, |this, table, _: &Edited, cx| {
                 let parts = table.read(cx).parts();
@@ -287,9 +331,9 @@ impl LiteApp {
         subscriptions.extend(fields.iter().enumerate().map(|(i, field)| {
             cx.subscribe(&field.state, move |this, state, event: &InputEvent, cx| {
                 if let InputEvent::Change = event {
-                    if i == PARAMS_TAB {
-                        let params = from_lines(&state.read(cx).value());
-                        this.edit_request(cx, |r| r.params = params);
+                    if matches!(i, PARAMS_TAB | HEADERS_TAB) {
+                        let pairs = from_lines(&state.read(cx).value());
+                        this.edit_pairs(i, pairs, cx);
                     }
                     this.set_dirty(true, cx);
                     if i == ENV_TAB {
@@ -317,6 +361,7 @@ impl LiteApp {
             Some(Ok(prefs)) => (prefs, None),
             None => (Preferences::default(), None),
         };
+        let prefs_readable = prefs_error.is_none();
         let mut this = Self {
             client: Client::default(),
             collection: Collection::default(),
@@ -326,19 +371,26 @@ impl LiteApp {
             opened: vec![],
             selected: None,
             env: 0,
-            tab: 0,
+            tab: PARAMS_TAB,
             response_tab: 0,
             sending: false,
             sent: HashMap::new(),
             message: None,
             expanded: HashSet::new(),
             rows: vec![],
+            rows_scroll: UniformListScrollHandle::new(),
+            rename: None,
+            config: None,
             method,
             env_select,
             url,
             fields,
             params,
-            bulk: false,
+            headers,
+            bulk: HashSet::new(),
+            env_table,
+            env_error: None,
+            script: SCRIPTS_TAB,
             form,
             body_file,
             graphql: false,
@@ -348,6 +400,7 @@ impl LiteApp {
             icon: look::app_icon(),
             prefs,
             prefs_open: false,
+            prefs_readable,
             opened_scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -366,12 +419,17 @@ impl LiteApp {
     fn set_tab_layout(&mut self, tabs: TabLayout, cx: &mut Context<Self>) {
         self.prefs.tabs = tabs;
         self.show_opened_tab();
+        self.save_prefs(cx);
+    }
+
+    fn save_prefs(&mut self, cx: &mut Context<Self>) {
         let saved = match prefs::default_path() {
             Some(path) => self.prefs.save(&path),
             None => Err(anyhow::anyhow!("dossier de l'utilisateur introuvable")),
         };
-        if let Err(e) = saved {
-            self.message = Some(format!("Préférences non enregistrées : {e:#}").into());
+        match saved {
+            Ok(()) => self.prefs_readable = true,
+            Err(e) => self.message = Some(format!("Préférences non enregistrées : {e:#}").into()),
         }
         cx.notify();
     }
@@ -400,12 +458,27 @@ impl LiteApp {
         }
     }
 
-    /// Affiche les paramètres de la requête, dans le tableau et en texte.
-    fn load_params(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let params = self.request().map(|r| r.params.clone()).unwrap_or_default();
-        self.fields[PARAMS_TAB].load(to_lines(&params), window, cx);
-        self.fields[PARAMS_TAB].highlight(&self.scope.borrow(), cx);
-        self.params.update(cx, |t, cx| t.load(edit::parts(&params), false, window, cx));
+    /// Remplace les paramètres ou les en-têtes de la requête.
+    fn edit_pairs(&mut self, tab: usize, pairs: Vec<Pair>, cx: &mut Context<Self>) {
+        if tab == PARAMS_TAB {
+            self.edit_request(cx, |r| r.params = pairs);
+        } else if let Some(index) = self.selected {
+            self.collection.nodes[index].headers = pairs;
+            self.dirty = true;
+            cx.notify();
+        }
+    }
+
+    /// Affiche les paramètres ou les en-têtes de la requête, dans le tableau et en texte.
+    fn load_pairs(&mut self, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (pairs, table) = match tab {
+            PARAMS_TAB => (self.request().map(|r| r.params.clone()), &self.params),
+            _ => (self.selected.map(|i| self.collection.nodes[i].headers.clone()), &self.headers),
+        };
+        let pairs = pairs.unwrap_or_default();
+        table.update(cx, |t, cx| t.load(edit::parts(&pairs), table::Content::Pairs, window, cx));
+        self.fields[tab].load(to_lines(&pairs), window, cx);
+        self.fields[tab].highlight(&self.scope.borrow(), cx);
     }
 
     /// Déplace les paramètres écrits dans l'URL vers le tableau.
@@ -416,7 +489,7 @@ impl LiteApp {
             r.url = url;
             r.params.extend(params);
         });
-        self.load_params(window, cx);
+        self.load_pairs(PARAMS_TAB, window, cx);
     }
 
     /// Affiche le corps de la requête dans l'éditeur qui convient à son type.
@@ -424,7 +497,7 @@ impl LiteApp {
         let (kind, body) = self.request().map_or((BodyType::None, Body::None), |r| (BodyType::of(r), r.body.clone()));
         let (mut text, mut variables, mut parts, mut path) = (String::new(), String::new(), vec![], String::new());
         self.graphql = false;
-        let files = matches!(body, Body::Multipart(_));
+        let content = if matches!(body, Body::Multipart(_)) { table::Content::Files } else { table::Content::Pairs };
         match body {
             Body::Text(t) => match edit::graphql_parts(&t).filter(|_| kind == BodyType::GraphQl) {
                 Some(graphql) => {
@@ -445,7 +518,7 @@ impl LiteApp {
         for i in [BODY_TAB, VARIABLES] {
             self.fields[i].highlight(&self.scope.borrow(), cx);
         }
-        self.form.update(cx, |t, cx| t.load(parts, files, window, cx));
+        self.form.update(cx, |t, cx| t.load(parts, content, window, cx));
         self.body_file.update(cx, |s, cx| s.set_value(path, window, cx));
     }
 
@@ -460,9 +533,7 @@ impl LiteApp {
             this.set_dirty(true, cx);
             if this.selected == Some(index) {
                 this.load_body(window, cx);
-                let headers = to_lines(&this.collection.nodes[index].headers);
-                this.fields[HEADERS_TAB].load(headers, window, cx);
-                this.fields[HEADERS_TAB].highlight(&this.scope.borrow(), cx);
+                this.load_pairs(HEADERS_TAB, window, cx);
             }
             cx.notify();
         };
@@ -498,14 +569,39 @@ impl LiteApp {
         .detach();
     }
 
+    /// Élément dont l'authentification est affichée.
+    fn target(&self) -> Option<Target> {
+        self.config.or(self.selected.map(Target::Node))
+    }
+
     fn auth(&self) -> &Value {
-        self.selected.map_or(&Value::Null, |i| &self.collection.nodes[i].auth)
+        match self.target() {
+            Some(Target::Root) => &self.collection.auth,
+            Some(Target::Node(i)) => &self.collection.nodes[i].auth,
+            None => &Value::Null,
+        }
+    }
+
+    fn auth_mut(&mut self, target: Target) -> &mut Value {
+        match target {
+            Target::Root => &mut self.collection.auth,
+            Target::Node(i) => &mut self.collection.nodes[i].auth,
+        }
     }
 
     fn edit_auth(&mut self, key: &str, value: Value, cx: &mut Context<Self>) {
-        if let Some(index) = self.selected {
-            self.collection.nodes[index].auth[key] = value;
+        if let Some(target) = self.target() {
+            self.auth_mut(target)[key] = value;
             self.dirty = true;
+            cx.notify();
+        }
+    }
+
+    /// Affiche les réglages d'un dossier ou de la racine, ou revient à la requête.
+    fn show_config(&mut self, config: Option<Target>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.config != config {
+            self.config = config;
+            self.load_auth(window, cx);
             cx.notify();
         }
     }
@@ -536,14 +632,14 @@ impl LiteApp {
     }
 
     fn change_auth_type(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self.selected else { return };
+        let Some(target) = self.target() else { return };
         if edit::auth_type(self.auth()) == id {
             return;
         }
         let apply = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            this.collection.nodes[index].auth = edit::new_auth(id);
+            *this.auth_mut(target) = edit::new_auth(id);
             this.set_dirty(true, cx);
-            if this.selected == Some(index) {
+            if this.target() == Some(target) {
                 this.load_auth(window, cx);
             }
             cx.notify();
@@ -644,7 +740,7 @@ impl LiteApp {
 
     fn write(&mut self, cx: &mut Context<Self>) {
         let Some(document) = &mut self.document else { return };
-        match document.save(&self.collection) {
+        match document.save(&mut self.collection) {
             Ok(()) => self.dirty = false,
             Err(e) => self.message = Some(format!("Enregistrement impossible : {e:#}").into()),
         }
@@ -666,6 +762,8 @@ impl LiteApp {
                 self.dirty = false;
                 self.opened.clear();
                 self.sent.clear();
+                self.rename = None;
+                self.config = None;
                 self.clear_request(window, cx);
                 self.message = None;
                 self.env = 0;
@@ -696,30 +794,6 @@ impl LiteApp {
         cx.notify();
     }
 
-    fn rebuild_rows(&mut self) {
-        let mut rows = vec![];
-        let mut stack: Vec<_> = self.collection.roots.iter().rev().map(|i| (*i, 0)).collect();
-        while let Some((index, depth)) = stack.pop() {
-            rows.push((index, depth));
-            if self.expanded.contains(&index) {
-                stack.extend(self.collection.nodes[index].children.iter().rev().map(|i| (*i, depth + 1)));
-            }
-        }
-        self.rows = rows;
-    }
-
-    fn click_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.collection.nodes[index].kind, Kind::Folder { .. }) {
-            if !self.expanded.remove(&index) {
-                self.expanded.insert(index);
-            }
-            self.rebuild_rows();
-            cx.notify();
-        } else {
-            self.select(index, window, cx);
-        }
-    }
-
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.dirty {
             self.confirm_unsaved(window, cx, |this, window, cx| this.pick_file(window, cx));
@@ -748,7 +822,38 @@ impl LiteApp {
     fn load_env(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.collection.envs.get(self.env).and_then(|e| serde_json::to_string_pretty(&e.data).ok());
         self.fields[ENV_TAB].load(text.unwrap_or_default(), window, cx);
+        self.load_env_table(window, cx);
         self.refresh_scope(cx);
+    }
+
+    /// Remplit le tableau depuis le texte JSON de l'environnement. `false` si ce texte est invalide.
+    fn load_env_table(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let text = self.fields[ENV_TAB].state.read(cx).value();
+        let vars = match serde_json::from_str(if text.trim().is_empty() { "{}" } else { &text }) {
+            Ok(vars) => vars,
+            Err(e) => {
+                self.message = Some(format!("Environnement : JSON invalide ({e})").into());
+                return false;
+            }
+        };
+        self.env_error = None;
+        self.env_table.update(cx, |t, cx| t.load_vars(&vars, window, cx));
+        true
+    }
+
+    fn toggle_env_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.prefs.env_table {
+            // Le texte ne contient pas encore une saisie invalide : elle serait perdue.
+            if self.env_error.is_some() {
+                return;
+            }
+        } else if !self.load_env_table(window, cx) {
+            cx.notify();
+            return;
+        }
+        self.message = None;
+        self.prefs.env_table = !self.prefs.env_table;
+        self.save_prefs(cx);
     }
 
     /// Recalcule les variables visibles, puis leur affichage partout.
@@ -763,7 +868,7 @@ impl LiteApp {
             input::mark(state, cx);
             state.update(cx, |_, cx| cx.notify());
         }
-        for table in [&self.params, &self.form] {
+        for table in [&self.params, &self.headers, &self.form, &self.env_table] {
             table.update(cx, |t, cx| t.refresh(cx));
         }
     }
@@ -771,10 +876,11 @@ impl LiteApp {
     /// Vide les champs de la requête, quand aucune n'est affichée.
     fn clear_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = None;
-        for i in [HEADERS_TAB, 3, 4] {
+        for (i, _) in SCRIPTS {
             self.fields[i].load(String::new(), window, cx);
         }
-        self.load_params(window, cx);
+        self.load_pairs(PARAMS_TAB, window, cx);
+        self.load_pairs(HEADERS_TAB, window, cx);
         self.load_body(window, cx);
         self.load_auth(window, cx);
         self.url.update(cx, |s, cx| s.set_value("", window, cx));
@@ -806,22 +912,24 @@ impl LiteApp {
     }
 
     fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_config(None, window, cx);
         if self.sending || self.selected == Some(index) || !self.commit(cx) {
             return;
         }
         let node = &self.collection.nodes[index];
         let Kind::Request(r) = &node.kind else { return };
-        let texts = [to_lines(&node.headers), node.scripts.pre.clone(), node.scripts.after.clone()];
+        let texts = [node.scripts.pre.clone(), node.scripts.after.clone()];
         let (method, url) = (r.method.clone(), r.url.clone());
         self.selected = Some(index);
         if !self.opened.contains(&index) {
             self.opened.push(index);
         }
         self.show_opened_tab();
-        for (field, text) in self.fields[HEADERS_TAB..].iter_mut().zip(texts) {
+        for (field, text) in self.fields[SCRIPTS_TAB..].iter_mut().zip(texts) {
             field.load(text, window, cx);
         }
-        self.load_params(window, cx);
+        self.load_pairs(PARAMS_TAB, window, cx);
+        self.load_pairs(HEADERS_TAB, window, cx);
         self.load_body(window, cx);
         self.load_auth(window, cx);
         self.url.update(cx, |s, cx| s.set_value(url, window, cx));
@@ -842,6 +950,12 @@ impl LiteApp {
 
     /// Reporte les éditeurs dans la collection en mémoire. `false` si l'environnement est invalide.
     fn commit(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(error) = &self.env_error {
+            self.message = Some(format!("Environnement : {error}").into());
+            self.tab = ENV_TAB;
+            cx.notify();
+            return false;
+        }
         let previous = self.fields[ENV_TAB].loaded.clone();
         if let Some(text) = self.fields[ENV_TAB].changed(cx) {
             match serde_json::from_str(&text) {
@@ -907,6 +1021,7 @@ impl LiteApp {
             return;
         }
         self.sending = true;
+        self.mark_used(node, cx);
         cx.notify();
         let (collection, env, client) = (self.collection.clone(), self.env, self.client.clone());
         let work = cx.background_spawn(async move {
@@ -918,7 +1033,8 @@ impl LiteApp {
             let (mut outcome, shown) = work.await;
             this.update_in(cx, |this, window, cx| {
                 // L'environnement a pu être modifié pendant l'envoi : cette saisie est gardée.
-                let edited = this.fields[ENV_TAB].state.read(cx).value() != this.fields[ENV_TAB].loaded;
+                let edited = this.env_error.is_some()
+                    || this.fields[ENV_TAB].state.read(cx).value() != this.fields[ENV_TAB].loaded;
                 if edited {
                     outcome.envs.clear();
                 }
@@ -935,51 +1051,6 @@ impl LiteApp {
             .ok();
         })
         .detach();
-    }
-
-    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .size_full()
-            .gap_2()
-            .p_2()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(img(self.icon.clone()).flex_none().size(px(22.)))
-                    .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).truncate().child(self.collection.name.clone()))
-                    .child(self.preferences(cx)),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("save").small().flex_1().label(if self.dirty { "Enregistrer •" } else { "Enregistrer" })
-                            .disabled(!self.dirty || self.document.is_none())
-                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
-                    )
-                    .child(
-                        Button::new("open").small().flex_1().label("Ouvrir…").disabled(self.sending)
-                            .on_click(cx.listener(|this, _, window, cx| this.open(window, cx))),
-                    ),
-            )
-            // `Select` remplit la place disponible : sa hauteur est fixée pour laisser l'arbre s'afficher.
-            .child(
-                div().flex_none().w_full().h(px(28.)).child(
-                    Select::new(&self.env_select).small().disabled(self.sending).placeholder("Environnement"),
-                ),
-            )
-            .child(
-                uniform_list(
-                    "requests",
-                    self.rows.len(),
-                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                        range.map(|row| this.row(row, cx).into_any_element()).collect::<Vec<_>>()
-                    }),
-                )
-                .flex_1()
-                .min_h_0()
-                .w_full(),
-            )
     }
 
     /// Bouton des préférences et son panneau.
@@ -1014,43 +1085,6 @@ impl LiteApp {
             })
     }
 
-    fn row(&self, row: usize, cx: &mut Context<Self>) -> impl IntoElement {
-        let (index, depth) = self.rows[row];
-        let node = &self.collection.nodes[index];
-        let theme = cx.theme();
-        let tag = match &node.kind {
-            Kind::Request(r) => look::method_tag(&r.method),
-            Kind::Folder { .. } => {
-                let (chevron, folder) = match self.expanded.contains(&index) {
-                    true => (IconName::ChevronDown, IconName::FolderOpen),
-                    false => (IconName::ChevronRight, IconName::Folder),
-                };
-                h_flex()
-                    .flex_none()
-                    .gap_1()
-                    .text_color(theme.muted_foreground)
-                    .child(Icon::new(chevron).size(px(12.)))
-                    .child(Icon::new(folder).size(px(15.)))
-            }
-            Kind::Unsupported => look::method_tag("—"),
-        };
-        let hover = theme.accent;
-        h_flex()
-            .id(row)
-            .w_full()
-            .h(px(28.))
-            .pl(px(6.) + px(14.) * depth as f32)
-            .gap_2()
-            .rounded(px(4.))
-            .text_sm()
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover))
-            .when(self.selected == Some(index), |el| el.bg(theme.accent))
-            .child(tag)
-            .child(div().flex_1().min_w_0().truncate().child(node.name.clone()))
-            .on_click(cx.listener(move |this, _, window, cx| this.click_row(index, window, cx)))
-    }
-
     /// Requêtes ouvertes, en onglets verticaux ou horizontaux.
     fn opened_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tabs: Vec<_> = self.opened.iter().map(|index| self.opened_tab(*index, cx).into_any_element()).collect();
@@ -1071,7 +1105,7 @@ impl LiteApp {
             Kind::Request(r) => r.method.as_str(),
             _ => "—",
         };
-        let selected = self.selected == Some(index);
+        let selected = self.selected == Some(index) && self.config.is_none();
         let hover = theme.accent;
         let mut path: Vec<&str> = self.collection.ancestors(index).into_iter().map(|i| self.collection.nodes[i].name.as_str()).collect();
         path.push(&node.name);
@@ -1126,10 +1160,15 @@ impl LiteApp {
             (BODY_TAB, Some((_, Body::File(path)))) => Content::present(!path.is_empty()),
             (BODY_TAB, Some((_, Body::Form(form)))) => enabled(form),
             (PARAMS_TAB, Some((params, _))) => enabled(params),
-            (HEADERS_TAB, _) => enabled(&from_lines(&text)),
+            (HEADERS_TAB, _) => self.selected.map_or(Content::Empty, |i| enabled(&self.collection.nodes[i].headers)),
+            (SCRIPTS_TAB, _) => Content::present(SCRIPTS.iter().any(|(i, _)| self.has_text(*i, cx))),
             (ENV_TAB, _) => Content::present(!matches!(text.trim(), "" | "{}")),
             _ => Content::present(!text.trim().is_empty()),
         }
+    }
+
+    fn has_text(&self, field: usize, cx: &App) -> bool {
+        !self.fields[field].state.read(cx).value().trim().is_empty()
     }
 
     fn editor(&self, field: usize) -> Div {
@@ -1184,20 +1223,67 @@ impl LiteApp {
                             .tooltip("Déplace les paramètres écrits dans l'URL vers cette liste")
                             .on_click(cx.listener(|this, _, window, cx| this.import_query(window, cx))),
                     )
-                    .child(
-                        Button::new("bulk").small().label(if self.bulk { "Édition en tableau" } else { "Édition en bloc" }).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.bulk = !this.bulk;
-                                this.load_params(window, cx);
-                                cx.notify();
-                            }),
-                        ),
-                    ),
+                    .child(self.bulk_button(PARAMS_TAB, cx)),
             )
-            .map(|el| match self.bulk {
-                true => el.child(line_hint(cx)).child(self.editor(PARAMS_TAB)),
-                false => el.child(div().flex_1().min_h_0().child(self.params.clone())),
-            })
+            .child(self.pairs(PARAMS_TAB, cx))
+    }
+
+    fn bulk_button(&self, tab: usize, cx: &mut Context<Self>) -> Button {
+        let label = if self.bulk.contains(&tab) { "Édition en tableau" } else { "Édition en bloc" };
+        Button::new("bulk").small().label(label).on_click(cx.listener(move |this, _, window, cx| {
+            if !this.bulk.remove(&tab) {
+                this.bulk.insert(tab);
+            }
+            this.load_pairs(tab, window, cx);
+            cx.notify();
+        }))
+    }
+
+    /// Paramètres ou en-têtes, en tableau ou en texte.
+    fn pairs(&self, tab: usize, cx: &App) -> Div {
+        let table = if tab == PARAMS_TAB { &self.params } else { &self.headers };
+        let pane = v_flex().flex_1().min_h_0().gap_2();
+        match self.bulk.contains(&tab) {
+            true => pane.child(line_hint(cx)).child(self.editor(tab)),
+            false => pane.child(div().flex_1().min_h_0().child(table.clone())),
+        }
+    }
+
+    fn headers_tab(&self, cx: &mut Context<Self>) -> Div {
+        let button = h_flex().flex_none().child(self.bulk_button(HEADERS_TAB, cx));
+        v_flex().flex_1().min_h_0().gap_2().child(button).child(self.pairs(HEADERS_TAB, cx))
+    }
+
+    fn scripts_tab(&self, cx: &mut Context<Self>) -> Div {
+        let tabs = TabBar::new("script-tabs")
+            .segmented()
+            .small()
+            .selected_index(SCRIPTS.iter().position(|(i, _)| *i == self.script).unwrap_or(0))
+            .children(SCRIPTS.iter().map(|(i, label)| {
+                Tab::new().label(*label).when_some(Content::present(self.has_text(*i, cx)).badge(cx), |tab, badge| tab.suffix(badge))
+            }))
+            .on_click(cx.listener(|this, index: &usize, _, cx| {
+                this.script = SCRIPTS[*index].0;
+                cx.notify();
+            }));
+        v_flex().flex_1().min_h_0().gap_2().child(h_flex().flex_none().child(tabs)).child(self.editor(self.script))
+    }
+
+    fn env_tab(&self, cx: &mut Context<Self>) -> Div {
+        let table = self.prefs.env_table;
+        let button = Button::new("env-table")
+            .small()
+            .label(if table { "Édition en JSON" } else { "Édition en tableau" })
+            .disabled(self.env_error.is_some())
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_env_table(window, cx)));
+        let error = self.env_error.clone().map(|e| div().text_sm().text_color(cx.theme().danger).child(format!("Non enregistré : {e}.")));
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .gap_2()
+            .child(h_flex().flex_none().child(button))
+            .children(error)
+            .child(if table { div().flex_1().min_h_0().child(self.env_table.clone()) } else { self.editor(ENV_TAB) })
     }
 
     fn body_tab(&self, request: &Request, cx: &mut Context<Self>) -> Div {
@@ -1239,15 +1325,19 @@ impl LiteApp {
         }
     }
 
-    fn auth_tab(&self, index: usize, cx: &mut Context<Self>) -> Div {
+    fn auth_editor(&self, target: Target, cx: &mut Context<Self>) -> Div {
         let auth = self.auth();
         let id = edit::auth_type(auth).to_owned();
         let view = cx.entity();
-        let menu = Button::new("auth-type").small().label(edit::auth_label(&id)).dropdown_caret(true).dropdown_menu({
+        let root = target == Target::Root;
+        let label = if root && id.is_empty() { edit::auth_label("none") } else { edit::auth_label(&id) };
+        let menu = Button::new("auth-type").small().label(label).dropdown_caret(true).dropdown_menu({
             let id = id.clone();
             move |mut menu, _, _| {
                 let types: Vec<&str> = AUTH_TYPES.iter().map(|t| t.id).collect();
-                for (group, choices) in [("Types d'authentification", &types[..]), ("Autre", &["", "none"][..])] {
+                // La racine n'a pas de parent dont hériter.
+                let others = if root { &["none"][..] } else { &["", "none"] };
+                for (group, choices) in [("Types d'authentification", &types[..]), ("Autre", others)] {
                     menu = menu.label(group);
                     for choice in choices {
                         let (view, choice) = (view.clone(), *choice);
@@ -1263,9 +1353,10 @@ impl LiteApp {
         let own = !matches!(id.as_str(), "" | "none");
         let disabled = auth["disabled"] == true;
         let note = match id.as_str() {
+            "" | "none" if root => None,
             "none" => Some("Aucune authentification n'est envoyée, même si un parent en définit une.".to_owned()),
-            "" => Some(self.inherited(index)),
-            _ if disabled => Some(format!("Désactivée. {}", self.inherited(index))),
+            "" => Some(self.inherited(target)),
+            _ if disabled => Some(format!("Désactivée. {}", self.inherited(target))),
             _ if !AUTH_TYPES.iter().any(|t| t.id == id) => {
                 Some("Ce type est conservé dans le fichier, mais l'envoi échouera.".to_owned())
             }
@@ -1308,7 +1399,8 @@ impl LiteApp {
     }
 
     /// Phrase décrivant l'authentification reçue du parent.
-    fn inherited(&self, index: usize) -> String {
+    fn inherited(&self, target: Target) -> String {
+        let Target::Node(index) = target else { return String::new() };
         match edit::inherited_auth(&self.collection, index) {
             Some((_, "none")) | None => "Aucun parent ne définit d'authentification.".into(),
             Some((name, id)) => format!("« {name} » fournit l'authentification : {}.", edit::auth_label(id)),
@@ -1317,13 +1409,13 @@ impl LiteApp {
 
     fn request_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match (self.tab, self.selected, self.request()) {
-            (ENV_TAB, ..) => self.editor(ENV_TAB),
+            (ENV_TAB, ..) => self.env_tab(cx),
             (PARAMS_TAB, _, Some(request)) => self.params_tab(request, cx),
             (BODY_TAB, _, Some(request)) => self.body_tab(request, cx),
-            (AUTH_TAB, Some(index), _) => self.auth_tab(index, cx),
-            (HEADERS_TAB, Some(_), _) => v_flex().flex_1().min_h_0().gap_2().child(line_hint(cx)).child(self.editor(HEADERS_TAB)),
-            (tab, Some(_), _) => self.editor(tab),
-            (_, None, _) => div().flex_1().text_sm().child("Choisis une requête dans la liste de gauche."),
+            (AUTH_TAB, Some(index), _) => self.auth_editor(Target::Node(index), cx),
+            (HEADERS_TAB, Some(_), _) => self.headers_tab(cx),
+            (SCRIPTS_TAB, Some(_), _) => self.scripts_tab(cx),
+            _ => div().flex_1().text_sm().child("Choisis une requête dans la liste de gauche."),
         };
         v_flex()
             .size_full()
@@ -1444,26 +1536,26 @@ impl LiteApp {
 
 impl Render for LiteApp {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let sidebar = resizable_panel().size(px(260.)).child(self.sidebar(cx));
-        let request = resizable_panel().child(self.request_pane(cx));
-        let response = resizable_panel().child(self.response_pane(cx));
-        let opened = self.opened_pane(cx);
-        // Un identifiant par disposition : les largeurs réglées dans l'une ne s'appliquent pas à l'autre.
-        let panes = match self.prefs.tabs {
-            TabLayout::Vertical => h_resizable("panes")
-                .child(sidebar)
-                .child(request)
-                .child(response)
-                .child(resizable_panel().size(px(190.)).child(opened)),
-            TabLayout::Horizontal => h_resizable("panes-under-tabs").child(sidebar).child(
-                resizable_panel().child(
-                    v_flex()
-                        .size_full()
-                        .child(opened)
-                        .child(div().flex_1().min_h_0().child(h_resizable("request-response").child(request).child(response))),
-                ),
-            ),
+        let content = match self.config {
+            Some(target) => self.config_pane(target, cx).into_any_element(),
+            None => h_resizable("request-response")
+                .child(resizable_panel().child(self.request_pane(cx)))
+                .child(resizable_panel().child(self.response_pane(cx)))
+                .into_any_element(),
         };
+        let opened = self.opened_pane(cx);
+        let content = match self.prefs.tabs {
+            TabLayout::Vertical => h_resizable("content-tabs")
+                .child(resizable_panel().child(content))
+                .child(resizable_panel().size(px(190.)).child(opened))
+                .into_any_element(),
+            TabLayout::Horizontal => {
+                v_flex().size_full().child(opened).child(div().flex_1().min_h_0().child(content)).into_any_element()
+            }
+        };
+        let panes = h_resizable("panes")
+            .child(resizable_panel().size(px(260.)).child(self.sidebar(cx)))
+            .child(resizable_panel().child(content));
         v_flex()
             .size_full()
             .key_context("InsomniaLite")
@@ -1474,7 +1566,9 @@ impl Render for LiteApp {
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save(window, cx)))
             .on_action(cx.listener(|this, _: &Open, window, cx| this.open(window, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
-                if let Some(index) = this.selected {
+                if this.config.is_some() {
+                    this.show_config(None, window, cx);
+                } else if let Some(index) = this.selected {
                     this.close_tab(index, window, cx);
                 }
             }))
@@ -1514,6 +1608,8 @@ fn main() {
         };
         gpui_kit::open_window(options, cx, |window, cx| {
             Theme::sync_system_appearance(Some(window), cx);
+            // L'ascenseur reste visible dès que le contenu dépasse.
+            Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
             cx.new(|cx| LiteApp::new(path, window, cx))
         })
         .detach_and_log_err(cx);

@@ -27,6 +27,12 @@ Dans Insomnia : exporter la collection au format **Insomnia v5** (YAML).
 - **Corps** : formulaire multipart ou URL encodé, GraphQL, JSON, XML, YAML, EDN, texte, fichier ou aucun.
   Changer de type met à jour l'en-tête `Content-Type` ; une question est posée si le contenu ne peut pas être converti.
 - **Auth** : clé d'API, Basic, Bearer, héritée du parent ou aucune.
+- **En-têtes** : en tableau ou en bloc. **Scripts** : avant la requête et après la réponse.
+- **Env.** : en JSON ou en tableau, où chaque valeur est du texte ou du JSON (nombre, liste, objet…).
+- **Menu de gauche** : clic droit, ou bouton « … » au survol, pour ajouter, renommer, copier ou supprimer.
+  Supprimer un dossier peut garder son contenu, déplacé au-dessus. Un double clic sur une requête la renomme.
+  La racine et les dossiers ont leur authentification, dont les requêtes héritent.
+  Le tri (racine) ne change que l'affichage : ordre du fichier, nom, ou dernières requêtes envoyées d'abord.
 - Un point ou un nombre signale les onglets qui contiennent des données (entrées désactivées non comptées).
 
 ## Préférences
@@ -35,6 +41,8 @@ Le bouton en forme d'engrenage (`Ctrl+,`) ouvre les préférences, enregistrées
 `%APPDATA%\insomnia-lite\preferences.json` (`~/.config/insomnia-lite/preferences.json` hors Windows) :
 
 - `tabs` : `"vertical"` (par défaut) ou `"horizontal"`, disposition des requêtes ouvertes.
+- `environment` : `"json"` (par défaut) ou `"table"`, affichage de l'environnement.
+- `collections` : pour chaque fichier ouvert, le tri choisi et la date du dernier envoi de chaque requête.
 
 ## Enregistrement
 
@@ -45,6 +53,7 @@ Insomnia ne voit les changements qu'après une réimportation du fichier.
 
 ## Limites
 
+- Les requêtes et les dossiers ne peuvent pas être déplacés ; seules les requêtes peuvent être copiées.
 - Une seule collection à la fois ; les environnements globaux ne sont pas lus.
 - Les balises `{% … %}` d'Insomnia (`response`, `uuid`, `now`…), OAuth, Digest, NTLM, AWS et les certificats clients
   ne sont pas pris en charge : l'envoi échoue avec un message, sauf les certificats clients, qui sont ignorés.
@@ -54,8 +63,8 @@ Insomnia ne voit les changements qu'après une réimportation du fichier.
 ## Code
 
 `src/model.rs` import · `src/render.rs` variables · `src/script.rs` et `assets/js/prelude.js` scripts ·
-`src/save.rs` enregistrement · `src/prefs.rs` préférences · `src/edit.rs` types de corps, authentification et import d'URL · `src/http.rs` envoi · `src/pipeline.rs` déroulé · `src/vars.rs` valeur des variables affichées ·
-`src/main.rs` interface · `src/table.rs` tableau nom / valeur · `src/input.rs` champs à variables · `src/look.rs` couleurs, pastilles et indicateurs · `tests/end_to_end.rs` tests.
+`src/save.rs` enregistrement · `src/prefs.rs` préférences · `src/tree.rs` arborescence et tri · `src/edit.rs` types de corps, authentification et import d'URL · `src/http.rs` envoi · `src/pipeline.rs` déroulé · `src/vars.rs` valeur des variables affichées ·
+`src/main.rs` interface · `src/sidebar.rs` menu de gauche · `src/table.rs` tableau nom / valeur · `src/input.rs` champs à variables · `src/look.rs` couleurs, pastilles et indicateurs · `tests/end_to_end.rs` tests.
 
 `assets/icon/icon.svg` est l'icône d'origine ; `icon.ico` en est tiré (16 à 256 px) et `build.rs` l'intègre à l'exécutable.
 

@@ -268,7 +268,7 @@ collection:
     let Kind::Request(r) = &mut c.nodes[x].kind else { panic!() };
     r.body = Body::Text("ligne\r\n\ttab é \u{1F600}".into());
     c.envs[0].data.insert("token".into(), json!("012"));
-    document.save(&c).unwrap();
+    document.save(&mut c).unwrap();
     assert!(!document.changed_on_disk());
 
     let saved = read(&std::fs::read_to_string(&path).unwrap());
@@ -338,7 +338,7 @@ fn preferences_survive_a_restart() {
     prefs.tabs = TabLayout::Vertical;
     prefs.save(&path).unwrap();
     let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    assert_eq!(saved, json!({ "futur": 1, "tabs": "vertical" }));
+    assert_eq!(saved, json!({ "futur": 1, "tabs": "vertical", "environment": "json" }));
 
     std::fs::write(&path, "{ invalide").unwrap();
     assert!(Preferences::load(&path).is_err());
@@ -472,4 +472,142 @@ collection:
         c.nodes[r].auth[key] = json!(value);
     }
     assert_eq!(send(&c)["cookie"], "k=v");
+}
+
+#[test]
+fn tree_changes_are_saved() {
+    use insomnia_lite::{edit::new_auth, model::Node, save::Document};
+    let source = "type: collection.insomnia.rest/5.0
+name: C
+collection:
+  - { name: b, method: GET, url: b, custom: 7, settings: { encodeUrl: false }, meta: { id: req_b, sortKey: 2, modified: 1 } }
+  - name: folder
+    meta: { id: fld_1, sortKey: 1 }
+    children:
+      - { name: y, method: GET, url: y }
+      - { name: x, method: POST, url: x }
+  - { name: ws, url: 'ws://h', meta: { id: ws-req_1, sortKey: 3 } }
+";
+    let path = std::env::temp_dir().join(format!("insomnia-lite-tree-{}.yaml", std::process::id()));
+    std::fs::write(&path, source).unwrap();
+    let (mut document, mut c) = Document::open(&path).unwrap();
+    let names = |c: &Collection| {
+        let mut out = vec![];
+        let mut stack: Vec<_> = c.roots.iter().rev().map(|i| (*i, 0)).collect();
+        while let Some((i, depth)) = stack.pop() {
+            out.push(format!("{}{}", "-".repeat(depth), c.nodes[i].name));
+            stack.extend(c.nodes[i].children.iter().rev().map(|i| (*i, depth + 1)));
+        }
+        out
+    };
+    let read = || serde_yaml_ng::from_str::<Value>(&std::fs::read_to_string(&path).unwrap()).unwrap();
+
+    let (b, folder, y) = (find(&c, "b"), 0, find(&c, "y"));
+    assert_eq!(c.nodes[folder].name, "folder");
+    let copy = c.duplicate(b);
+    let copied_y = c.duplicate(y);
+    c.nodes[copied_y].name = "y2".into();
+    let inner = c.append(Node::new_folder("inner"), Some(folder));
+    let new = c.append(Node::new_request("new"), Some(inner));
+    c.nodes[folder].auth = new_auth("bearer");
+    c.auth = new_auth("basic");
+    let expected = ["folder", "-y", "-y2", "-x", "-inner", "--new", "b", "b (copie)", "ws"];
+    assert_eq!(names(&c), expected);
+    document.save(&mut c).unwrap();
+    assert_eq!(names(&Document::open(&path).unwrap().1), expected);
+    let saved = read();
+    let original: Value = serde_yaml_ng::from_str(source).unwrap();
+    assert_eq!(saved["collection"][0], original["collection"][0]);
+    assert_eq!((&saved["collection"][1]["custom"], &saved["collection"][1]["settings"]["encodeUrl"]), (&json!(7), &json!(false)));
+    assert_eq!(saved["collection"][1]["meta"]["id"], json!(c.nodes[copy].id));
+    assert_eq!((&saved["authentication"]["type"], &saved["collection"][2]["authentication"]["type"]), (&json!("basic"), &json!("bearer")));
+
+    // Les indices restent valables après un enregistrement, une suppression et une autre modification.
+    c.remove(b);
+    let removed = c.remove(inner);
+    assert_eq!(removed, [inner, new]);
+    c.nodes[copy].name = "renamed".into();
+    let again = c.duplicate(copy);
+    c.remove(copy);
+    let Kind::Request(r) = &mut c.nodes[copied_y].kind else { panic!() };
+    r.url = "changed".into();
+    document.save(&mut c).unwrap();
+    document.save(&mut c).unwrap();
+    let (_, reopened) = Document::open(&path).unwrap();
+    assert_eq!(names(&reopened), ["folder", "-y", "-y2", "-x", "renamed (copie)", "ws"]);
+    assert!(matches!(&reopened.nodes[find(&reopened, "y2")].kind, Kind::Request(r) if r.url == "changed"));
+    let saved = read();
+    assert_eq!((&saved["collection"][1]["custom"], &saved["collection"][1]["meta"]["id"]), (&json!(7), &json!(c.nodes[again].id)));
+
+    for root in c.roots.clone() {
+        c.remove(root);
+    }
+    document.save(&mut c).unwrap();
+    assert_eq!(read()["collection"], json!([]));
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn tree_is_sorted_for_display() {
+    use insomnia_lite::tree::Sort;
+    let c = collection("collection:
+  - { name: b, method: GET, url: a, meta: { id: req_b } }
+  - { name: F, meta: { id: fld_1 }, children: [{ name: z, method: GET, url: a, meta: { id: req_z } }] }
+  - { name: A, method: GET, url: a, meta: { id: req_a } }
+");
+    let mut prefs = Preferences::default();
+    prefs.set_used("file", "req_z", 20);
+    prefs.set_used("file", "req_a", 10);
+    prefs.set_sort("file", Sort::Recent);
+    let path = std::env::temp_dir().join(format!("insomnia-lite-sort-{}.json", std::process::id()));
+    prefs.save(&path).unwrap();
+    let prefs = Preferences::load(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!((prefs.sort("file"), prefs.sort("autre")), (Sort::Recent, Sort::Manual));
+    let names = |sort| c.sorted(None, sort, &prefs.used("file")).into_iter().map(|i| c.nodes[i].name.as_str()).collect::<String>();
+    assert_eq!([Sort::Manual, Sort::NameAsc, Sort::NameDesc, Sort::Recent].map(names), ["bFA", "AbF", "FbA", "FAb"]);
+}
+
+#[test]
+fn folder_can_be_removed_without_its_content() {
+    use insomnia_lite::{model::Node, save::Document};
+    let source = "type: collection.insomnia.rest/5.0
+collection:
+  - { name: last, method: GET, url: a, meta: { id: req_l, sortKey: 5 } }
+  - name: F
+    meta: { id: fld_f, sortKey: 4 }
+    children:
+      - { name: two, method: GET, url: a, custom: 2, meta: { id: req_2, sortKey: 900 } }
+      - { name: one, method: GET, url: a, custom: 1 }
+      - name: G
+        meta: { id: fld_g, sortKey: 950 }
+        children: [{ name: deep, method: GET, url: a, custom: 3, meta: { id: req_d } }]
+  - { name: first, method: GET, url: a, meta: { id: req_f, sortKey: 1 } }
+";
+    let path = std::env::temp_dir().join(format!("insomnia-lite-dissolve-{}.yaml", std::process::id()));
+    std::fs::write(&path, source).unwrap();
+    let (mut document, mut c) = Document::open(&path).unwrap();
+    let node = |c: &Collection, name: &str| c.nodes.iter().position(|n| n.name == name).unwrap();
+    let names = |c: &Collection, parent| c.children(parent).iter().map(|i| c.nodes[*i].name.clone()).collect::<Vec<_>>();
+    let (f, g) = (node(&c, "F"), node(&c, "G"));
+    c.append(Node::new_request("new"), Some(f));
+    c.dissolve(f);
+    assert_eq!(names(&c, None), ["first", "one", "two", "G", "new", "last"]);
+    assert_eq!(c.nodes[node(&c, "one")].parent, None);
+    document.save(&mut c).unwrap();
+    let (_, reopened) = Document::open(&path).unwrap();
+    assert_eq!(names(&reopened, None), ["first", "one", "two", "G", "new", "last"]);
+    assert_eq!(names(&reopened, Some(node(&reopened, "G"))), ["deep"]);
+
+    // Une seconde fois après l'enregistrement, avec un contenu modifié.
+    c.dissolve(g);
+    let deep = node(&c, "deep");
+    c.nodes[deep].name = "renamed".into();
+    document.save(&mut c).unwrap();
+    let (_, reopened) = Document::open(&path).unwrap();
+    assert_eq!(names(&reopened, None), ["first", "one", "two", "renamed", "new", "last"]);
+    let saved: Value = serde_yaml_ng::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let custom = |name: &str| saved["collection"].as_array().unwrap().iter().find(|i| i["name"] == name).unwrap()["custom"].clone();
+    assert_eq!([custom("one"), custom("two"), custom("renamed")], [json!(1), json!(2), json!(3)]);
+    std::fs::remove_file(&path).unwrap();
 }

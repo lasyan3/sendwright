@@ -1,4 +1,4 @@
-//! Tableau nom / valeur : paramètres d'URL et formulaires.
+//! Tableau nom / valeur : paramètres d'URL, en-têtes, formulaires et variables d'environnement.
 use crate::{input, look::SharedScope};
 use gpui_kit::component::{
     ActiveTheme as _, IconName, Sizable as _,
@@ -10,14 +10,27 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use insomnia_lite::model::FormPart;
+use insomnia_lite::model::{FormPart, Vars};
+use serde_json::Value;
 
 /// Émis après chaque modification faite par l'utilisateur.
 pub struct Edited;
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Content {
+    /// Texte, avec une case pour désactiver l'entrée.
+    Pairs,
+    /// Comme `Pairs`, chaque entrée pouvant être un fichier.
+    Files,
+    /// Variables : texte ou valeur JSON, toujours actives.
+    Variables,
+}
+
 struct Row {
     id: usize,
     part: FormPart,
+    /// La valeur est du JSON (nombre, booléen, liste, objet) et non du texte.
+    json: bool,
     name: Entity<InputState>,
     /// Valeur, ou chemin si l'entrée est un fichier.
     value: Entity<InputState>,
@@ -27,8 +40,7 @@ struct Row {
 pub struct Table {
     rows: Vec<Row>,
     next_id: usize,
-    /// Les entrées peuvent être des fichiers.
-    files: bool,
+    content: Content,
     scope: SharedScope,
 }
 
@@ -36,16 +48,46 @@ impl EventEmitter<Edited> for Table {}
 
 impl Table {
     pub fn new(scope: SharedScope) -> Self {
-        Self { rows: vec![], next_id: 0, files: false, scope }
+        Self { rows: vec![], next_id: 0, content: Content::Pairs, scope }
     }
 
-    pub fn load(&mut self, parts: Vec<FormPart>, files: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.files = files;
+    pub fn load(&mut self, parts: Vec<FormPart>, content: Content, window: &mut Window, cx: &mut Context<Self>) {
+        self.content = content;
         self.rows.clear();
         for part in parts {
-            self.add(part, window, cx);
+            self.add(part, false, window, cx);
         }
         cx.notify();
+    }
+
+    pub fn load_vars(&mut self, vars: &Vars, window: &mut Window, cx: &mut Context<Self>) {
+        self.load(vec![], Content::Variables, window, cx);
+        for (name, value) in vars {
+            let (value, json) = value.as_str().map_or_else(|| (value.to_string(), true), |text| (text.to_owned(), false));
+            self.add(FormPart { name: name.clone(), value, ..Default::default() }, json, window, cx);
+        }
+    }
+
+    /// Variables du tableau, ou raison pour laquelle elles sont invalides.
+    pub fn vars(&self) -> Result<Vars, String> {
+        let mut vars = Vars::new();
+        for row in &self.rows {
+            let FormPart { name, value, .. } = &row.part;
+            if name.is_empty() && value.is_empty() {
+                continue;
+            }
+            if name.is_empty() {
+                return Err(format!("la valeur « {value} » n'a pas de nom"));
+            }
+            let value = match row.json {
+                true => serde_json::from_str(value).map_err(|_| format!("la valeur de « {name} » n'est pas du JSON valide"))?,
+                false => Value::String(value.clone()),
+            };
+            if vars.insert(name.clone(), value).is_some() {
+                return Err(format!("« {name} » est défini deux fois"));
+            }
+        }
+        Ok(vars)
     }
 
     /// Entrées du tableau, sauf les lignes laissées vides.
@@ -61,7 +103,7 @@ impl Table {
         }
     }
 
-    fn add(&mut self, part: FormPart, window: &mut Window, cx: &mut Context<Self>) {
+    fn add(&mut self, part: FormPart, json: bool, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.next_id;
         self.next_id += 1;
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("nom").default_value(part.name.clone()));
@@ -82,7 +124,7 @@ impl Table {
                 }
             }));
         }
-        self.rows.push(Row { id, part, name, value, _subscriptions: subscriptions });
+        self.rows.push(Row { id, part, json, name, value, _subscriptions: subscriptions });
     }
 
     fn edit(&mut self, id: usize, cx: &mut Context<Self>, change: impl FnOnce(&mut FormPart)) {
@@ -97,6 +139,14 @@ impl Table {
     fn toggle_file(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.edit(id, cx, |part| part.file = if part.file.is_some() { None } else { Some(String::new()) });
         self.show_value(id, window, cx);
+    }
+
+    fn toggle_json(&mut self, id: usize, cx: &mut Context<Self>) {
+        if let Some(row) = self.rows.iter_mut().find(|r| r.id == id) {
+            row.json = !row.json;
+            cx.emit(Edited);
+            cx.notify();
+        }
     }
 
     fn show_value(&self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -129,12 +179,14 @@ impl Table {
             .flex_none()
             .w_full()
             .gap_2()
-            .child(
-                Checkbox::new(("enabled", id))
-                    .checked(!row.part.disabled)
-                    .tooltip("Envoyer cette entrée")
-                    .on_change(cx.listener(move |this, on: &bool, _, cx| this.edit(id, cx, |p| p.disabled = !*on))),
-            )
+            .when(self.content != Content::Variables, |el| {
+                el.child(
+                    Checkbox::new(("enabled", id))
+                        .checked(!row.part.disabled)
+                        .tooltip("Envoyer cette entrée")
+                        .on_change(cx.listener(move |this, on: &bool, _, cx| this.edit(id, cx, |p| p.disabled = !*on))),
+                )
+            })
             .child(div().flex_1().min_w_0().when(row.part.disabled, |el| el.opacity(0.5)).child(input::view(&row.name, &self.scope).small()))
             .child(div().flex_1().min_w_0().when(row.part.disabled, |el| el.opacity(0.5)).child(input::view(&row.value, &self.scope).small()))
             .when(file, |el| {
@@ -143,7 +195,14 @@ impl Table {
                         .on_click(cx.listener(move |this, _, window, cx| this.choose_file(id, window, cx))),
                 )
             })
-            .when(self.files, |el| {
+            .when(self.content == Content::Variables, |el| {
+                el.child(
+                    Button::new(("json", id)).ghost().small().w(px(62.)).label(if row.json { "JSON" } else { "Texte" })
+                        .tooltip("Changer le type de la valeur")
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_json(id, cx))),
+                )
+            })
+            .when(self.content == Content::Files, |el| {
                 el.child(
                     Button::new(("kind", id)).ghost().small().w(px(62.)).label(if file { "Fichier" } else { "Texte" })
                         .tooltip("Changer le type de l'entrée")
@@ -179,7 +238,7 @@ impl Render for Table {
             .child(
                 h_flex().flex_none().child(Button::new("add").ghost().small().icon(IconName::Plus).label("Ajouter").on_click(cx.listener(
                     |this, _, window, cx| {
-                        this.add(FormPart::default(), window, cx);
+                        this.add(FormPart::default(), false, window, cx);
                         if let Some(row) = this.rows.last() {
                             row.name.update(cx, |s, cx| s.focus(window, cx));
                         }

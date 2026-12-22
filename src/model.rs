@@ -64,6 +64,13 @@ pub struct Node {
     pub parent: Option<usize>,
     /// Rang dans la liste du fichier, avant le tri d'affichage.
     pub position: usize,
+    pub sort_key: f64,
+    /// Indice du nœud dans le fichier au dernier chargement ou enregistrement ; `None` s'il n'y est pas encore.
+    pub source: Option<usize>,
+    /// Pour une copie pas encore enregistrée : `source` de l'originale.
+    pub template: Option<usize>,
+    /// A changé de dossier depuis le dernier enregistrement.
+    pub moved: bool,
     pub children: Vec<usize>,
     pub headers: Vec<Pair>,
     pub auth: Value,
@@ -110,6 +117,10 @@ fn pairs(v: &Value, key: &str) -> Vec<Pair> {
         .iter()
         .map(|p| Pair { name: text(p, "name"), value: text(p, "value"), disabled: flag(p, "disabled", false) })
         .collect()
+}
+
+fn sort_key(v: &Value) -> f64 {
+    v["meta"]["sortKey"].as_f64().unwrap_or(0.0)
 }
 
 fn scripts(v: &Value) -> Scripts {
@@ -172,10 +183,7 @@ impl Collection {
 
     fn add_children(&mut self, items: &[Value], parent: Option<usize>) -> Vec<usize> {
         let mut items: Vec<(usize, &Value)> = items.iter().enumerate().collect();
-        items.sort_by(|(_, a), (_, b)| {
-            let key = |v: &Value| v["meta"]["sortKey"].as_f64().unwrap_or(0.0);
-            key(a).total_cmp(&key(b))
-        });
+        items.sort_by(|(_, a), (_, b)| sort_key(a).total_cmp(&sort_key(b)));
         items.into_iter().map(|(position, item)| self.add(item, position, parent)).collect()
     }
 
@@ -210,6 +218,10 @@ impl Collection {
             name: text(v, "name"),
             parent,
             position,
+            sort_key: sort_key(v),
+            source: Some(index),
+            template: None,
+            moved: false,
             children: vec![],
             headers: pairs(v, "headers"),
             auth: v["authentication"].clone(),

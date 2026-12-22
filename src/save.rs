@@ -1,9 +1,10 @@
 //! Enregistrement dans l'export d'origine : seules les valeurs modifiées changent,
 //! les champs inconnus du prototype sont conservés.
-use crate::model::{Body, Collection, FormPart, Kind, Pair, Request, Vars};
+use crate::model::{Body, Collection, FormPart, Kind, Node, Pair, Request, Vars};
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
 use std::{
+    collections::HashMap,
     io::Write,
     path::{Path, PathBuf},
     sync::Arc,
@@ -31,10 +32,12 @@ impl Document {
         std::fs::read(&self.path).map_or(true, |bytes| bytes != self.source.as_bytes())
     }
 
-    pub fn save(&mut self, collection: &Collection) -> Result<()> {
+    pub fn save(&mut self, collection: &mut Collection) -> Result<()> {
         let text = updated(&self.source, collection)?;
+        let saved = Collection::parse(&text)?;
         replace_file(&self.path, &text)?;
         self.source = text.into();
+        collection.saved_as(&saved);
         Ok(())
     }
 }
@@ -73,20 +76,107 @@ pub fn updated(source: &str, collection: &Collection) -> Result<String> {
         }
     }
 
-    for (index, (old, new)) in original.nodes.iter().zip(&collection.nodes).enumerate() {
-        if old == new {
-            continue;
+    if original.auth != collection.auth {
+        set_auth(&mut doc, &collection.auth);
+    }
+    let mut writer = Writer { original: &original, collection, templates: HashMap::new(), moved: HashMap::new(), now };
+    for node in collection.roots.iter().flat_map(|root| collection.subtree(*root)) {
+        if let Some(template) = collection.nodes[node].template {
+            let mut item = locate(&doc, &original, template).clone();
+            remove(&mut item, "children");
+            writer.templates.insert(template, item);
         }
-        let item = locate(&mut doc, &original, index);
+        if let (Some(source), true) = (collection.nodes[node].source, collection.nodes[node].moved) {
+            writer.moved.insert(source, locate(&doc, &original, source).clone());
+        }
+    }
+    writer.children(&mut doc, "collection", None)?;
+
+    Ok(if source.trim_start().starts_with('{') {
+        serde_json::to_string_pretty(&doc)? + "\n"
+    } else {
+        serde_yaml_ng::to_string(&doc)?
+    })
+}
+
+/// Écrit l'arborescence en reprenant les éléments du fichier d'origine.
+struct Writer<'a> {
+    original: &'a Collection,
+    collection: &'a Collection,
+    /// Éléments d'origine des requêtes copiées.
+    templates: HashMap<usize, Value>,
+    /// Éléments d'origine, contenu compris, des nœuds qui ont changé de dossier.
+    moved: HashMap<usize, Value>,
+    now: u64,
+}
+
+impl Writer<'_> {
+    fn children(&self, item: &mut Value, key: &str, parent: Option<usize>) -> Result<()> {
+        let mut old = match item.get_mut(key).map(Value::take) {
+            Some(Value::Array(items)) => items,
+            _ if self.collection.children(parent).is_empty() => return Ok(()),
+            _ => vec![],
+        };
+        let mut list = vec![];
+        for index in self.collection.file_order(parent) {
+            let node = &self.collection.nodes[index];
+            let mut child = match node.source {
+                Some(source) => {
+                    let before = &self.original.nodes[source];
+                    let mut child = match self.moved.get(&source) {
+                        Some(item) => {
+                            let mut item = item.clone();
+                            set_sort_key(&mut item, node.sort_key);
+                            item
+                        }
+                        None => old[before.position].take(),
+                    };
+                    self.update(&mut child, before, node)?;
+                    child
+                }
+                None => self.create(node)?,
+            };
+            self.children(&mut child, "children", Some(index))?;
+            list.push(child);
+        }
+        item[key] = Value::Array(list);
+        Ok(())
+    }
+
+    fn create(&self, node: &Node) -> Result<Value> {
+        let (mut item, before) = match node.template {
+            Some(template) => (self.templates[&template].clone(), self.original.nodes[template].clone()),
+            None => {
+                let (item, kind) = match &node.kind {
+                    Kind::Folder { .. } => (json!({ "name": "", "children": [] }), Kind::Folder { vars: Vars::new() }),
+                    _ => (json!({ "url": "", "name": "", "method": "" }), Kind::Request(Default::default())),
+                };
+                let blank = Node { name: String::new(), headers: vec![], auth: Value::Null, scripts: Default::default(), kind, ..node.clone() };
+                (item, blank)
+            }
+        };
+        set_sort_key(&mut item, node.sort_key);
+        item["meta"]["id"] = json!(node.id);
+        item["meta"]["created"] = json!(self.now);
+        self.update(&mut item, &before, node)?;
+        touch(&mut item, self.now);
+        Ok(item)
+    }
+
+    /// Reporte dans `item` les différences entre `old`, son contenu, et `new`.
+    fn update(&self, item: &mut Value, old: &Node, new: &Node) -> Result<()> {
+        let content = |n: &Node| (n.name.clone(), n.headers.clone(), n.auth.clone(), n.scripts.clone(), n.kind.clone());
+        if content(old) == content(new) {
+            return Ok(());
+        }
+        if old.name != new.name {
+            item["name"] = json!(new.name);
+        }
         if old.headers != new.headers {
             set_pairs(item, "headers", &new.headers);
         }
         if old.auth != new.auth {
-            // Sans ce champ, la requête hérite de son parent.
-            match &new.auth {
-                Value::Null => remove(item, "authentication"),
-                auth => item["authentication"] = auth.clone(),
-            }
+            set_auth(item, &new.auth);
         }
         set_script(item, "preRequest", &old.scripts.pre, &new.scripts.pre);
         set_script(item, "afterResponse", &old.scripts.after, &new.scripts.after);
@@ -108,26 +198,36 @@ pub fn updated(source: &str, collection: &Collection) -> Result<String> {
             }
             _ => {}
         }
-        touch(item, now);
+        touch(item, self.now);
+        Ok(())
     }
-
-    Ok(if source.trim_start().starts_with('{') {
-        serde_json::to_string_pretty(&doc)? + "\n"
-    } else {
-        serde_yaml_ng::to_string(&doc)?
-    })
 }
 
 /// Élément du document correspondant à un nœud. Les nœuds sont triés, le document garde son ordre.
-fn locate<'a>(doc: &'a mut Value, collection: &Collection, index: usize) -> &'a mut Value {
+fn locate<'a>(doc: &'a Value, collection: &Collection, index: usize) -> &'a Value {
     let mut chain = collection.ancestors(index);
     chain.push(index);
     let mut item = doc;
     for (depth, node) in chain.into_iter().enumerate() {
         let list = if depth == 0 { "collection" } else { "children" };
-        item = &mut item[list][collection.nodes[node].position];
+        item = &item[list][collection.nodes[node].position];
     }
     item
+}
+
+fn set_sort_key(item: &mut Value, key: f64) {
+    if !item["meta"].is_object() {
+        item["meta"] = json!({});
+    }
+    item["meta"]["sortKey"] = if key.fract() == 0.0 { json!(key as i64) } else { json!(key) };
+}
+
+/// Sans ce champ, l'authentification est héritée du parent.
+fn set_auth(item: &mut Value, auth: &Value) {
+    match auth {
+        Value::Null => remove(item, "authentication"),
+        auth => item["authentication"] = auth.clone(),
+    }
 }
 
 fn remove(item: &mut Value, key: &str) {

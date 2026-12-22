@@ -1,8 +1,9 @@
 //! Préférences de l'application, dans un fichier JSON propre à l'utilisateur.
-use crate::save::replace_file;
+use crate::{save::replace_file, tree::Sort};
 use anyhow::{Context, Result};
 use serde_json::{Map, Value, json};
 use std::{
+    collections::HashMap,
     env, fs,
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -21,6 +22,8 @@ pub enum TabLayout {
 #[derive(Default)]
 pub struct Preferences {
     pub tabs: TabLayout,
+    /// Environnement affiché en tableau plutôt qu'en JSON.
+    pub env_table: bool,
     /// Contenu lu, pour conserver les champs inconnus de cette version.
     source: Map<String, Value>,
 }
@@ -38,7 +41,48 @@ impl Preferences {
             Some("horizontal") => TabLayout::Horizontal,
             _ => TabLayout::Vertical,
         };
-        Ok(Self { tabs, source })
+        let env_table = source.get("environment").and_then(Value::as_str) == Some("table");
+        Ok(Self { tabs, env_table, source })
+    }
+
+    /// Ordre d'affichage d'une collection, désignée par le chemin de son fichier.
+    pub fn sort(&self, collection: &str) -> Sort {
+        let saved = self.collection(collection)["sort"].as_str();
+        Sort::ALL.iter().find(|(_, id, _)| Some(*id) == saved).map_or(Sort::Manual, |(sort, ..)| *sort)
+    }
+
+    pub fn set_sort(&mut self, collection: &str, sort: Sort) {
+        let id = Sort::ALL.iter().find(|(s, ..)| *s == sort).map(|(_, id, _)| *id);
+        self.collection_mut(collection)["sort"] = json!(id);
+    }
+
+    /// Date du dernier envoi de chaque requête d'une collection.
+    pub fn used(&self, collection: &str) -> HashMap<String, u64> {
+        let used = self.collection(collection)["used"].as_object();
+        used.into_iter().flatten().filter_map(|(id, at)| Some((id.clone(), at.as_u64()?))).collect()
+    }
+
+    pub fn set_used(&mut self, collection: &str, request: &str, at: u64) {
+        let used = &mut self.collection_mut(collection)["used"];
+        if !used.is_object() {
+            *used = json!({});
+        }
+        used[request] = json!(at);
+    }
+
+    fn collection(&self, path: &str) -> &Value {
+        self.source.get("collections").map_or(&Value::Null, |all| &all[path])
+    }
+
+    fn collection_mut(&mut self, path: &str) -> &mut Value {
+        let all = self.source.entry("collections").or_insert_with(|| json!({}));
+        if !all.is_object() {
+            *all = json!({});
+        }
+        if !all[path].is_object() {
+            all[path] = json!({});
+        }
+        &mut all[path]
     }
 
     pub fn save(&mut self, path: &Path) -> Result<()> {
@@ -47,6 +91,7 @@ impl Preferences {
             TabLayout::Horizontal => "horizontal",
         };
         self.source.insert("tabs".into(), json!(tabs));
+        self.source.insert("environment".into(), json!(if self.env_table { "table" } else { "json" }));
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder).with_context(|| format!("création de {}", folder.display()))?;
         }
