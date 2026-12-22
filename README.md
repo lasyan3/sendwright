@@ -6,7 +6,7 @@ Client HTTP natif en Rust et GPUI, sans Chromium, qui ouvre les collections Inso
 cargo run --release -- "C:\chemin\export.yaml"
 ```
 
-Sans argument, utiliser « Ouvrir… » (Ctrl+O). `Ctrl+Entrée` envoie la requête.
+Le fichier s'ajoute aux collections déjà ouvertes ; on peut aussi utiliser « Ouvrir… » (Ctrl+O) ou « Nouvelle collection ». `Ctrl+Entrée` envoie la requête.
 Dans Insomnia : exporter la collection au format **Insomnia v5** (YAML).
 
 ## Pris en charge
@@ -19,6 +19,12 @@ Dans Insomnia : exporter la collection au format **Insomnia v5** (YAML).
 
 ## Interface
 
+- **Personal Workspace** : la racine de l'arbre contient toutes les collections, rouvertes au démarrage. Clic droit sur une collection pour ses
+  environnements, son authentification, la renommer, afficher son fichier ou la retirer (avec ou sans suppression du fichier).
+  Une collection créée dans l'application est un fichier de `%APPDATA%\insomnia-lite\collections`.
+- **Environnements** : le bouton à côté de la liste permet d'ajouter, renommer, copier, supprimer et activer les sous-environnements de la
+  collection affichée. Chaque collection retient son environnement actif.
+- **Historique** (sous la réponse) : les 20 derniers envois de chaque requête, avec réponse, console et tests ; un clic les réaffiche.
 - Les requêtes ouvertes sont des onglets, verticaux à droite ou horizontaux en haut selon les préférences ; chacun garde sa dernière réponse. Clic du milieu ou `Ctrl+W` pour fermer.
 - L'application suit le réglage clair ou sombre du système : thème Clarté en clair, Veilleuse en sombre.
 - Dans l'arbre, un dossier a un bandeau, un nom en gras et son nombre de requêtes.
@@ -33,8 +39,8 @@ Dans Insomnia : exporter la collection au format **Insomnia v5** (YAML).
 - **Env.** : en JSON ou en tableau, où chaque valeur est du texte ou du JSON (nombre, liste, objet…).
 - **Menu de gauche** : clic droit, ou bouton « … » au survol, pour ajouter, renommer, copier ou supprimer.
   Supprimer un dossier peut garder son contenu, déplacé au-dessus. Un double clic sur une requête la renomme.
-  La racine et les dossiers ont leur authentification, dont les requêtes héritent.
-  Le tri (racine) ne change que l'affichage : ordre du fichier, nom, ou dernières requêtes envoyées d'abord.
+  Les collections et les dossiers ont leur authentification, dont les requêtes héritent.
+  Le tri, propre à chaque collection, ne change que l'affichage : ordre du fichier, nom, ou dernières requêtes envoyées d'abord.
 - Un point ou un nombre signale les onglets qui contiennent des données (entrées désactivées non comptées).
 
 ## Préférences
@@ -45,19 +51,26 @@ Le bouton en forme d'engrenage (`Ctrl+,`) ouvre les préférences, enregistrées
 - `tabs` : `"vertical"` (par défaut) ou `"horizontal"`, disposition des requêtes ouvertes.
 - `response` : `"below"` (par défaut) ou `"beside"`, réponse sous la requête ou à sa droite.
 - `environment` : `"json"` (par défaut) ou `"table"`, affichage de l'environnement.
-- `collections` : pour chaque fichier ouvert, le tri choisi et la date du dernier envoi de chaque requête.
+- `workspace` : fichiers des collections, dans l'ordre d'affichage.
+- `collections` : pour chaque fichier, le tri, l'environnement actif, l'état replié et la date du dernier envoi de chaque requête.
 
 ## Enregistrement
 
-`Ctrl+S` réécrit le fichier ouvert, variables modifiées par les scripts comprises (donc aussi les jetons qu'ils y placent).
+Chaque modification est enregistrée dans le fichier de sa collection une demi-seconde après la dernière saisie, variables modifiées
+par les scripts comprises (donc aussi les jetons qu'ils y placent). L'état s'affiche sous l'arbre ; `Ctrl+S` enregistre aussitôt.
 Les champs que le prototype ne connaît pas sont conservés ; les commentaires et la mise en forme YAML ne le sont pas.
-Une question est posée avant de fermer sans enregistrer, ou si le fichier a été modifié ailleurs.
+Une question est posée si le fichier a été modifié ailleurs, ou en quittant si quelque chose n'a pas pu être enregistré
+(par exemple un environnement au JSON invalide).
 Insomnia ne voit les changements qu'après une réimportation du fichier.
+
+L'historique est dans `%APPDATA%\insomnia-lite\history`, en clair : il peut contenir des jetons ou des données reçues. Seuls les 5 premiers Mo
+d'une réponse sont conservés. Supprimer une requête, ou le fichier d'une collection, efface son historique.
 
 ## Limites
 
 - Les requêtes et les dossiers ne peuvent pas être déplacés ; seules les requêtes peuvent être copiées.
-- Une seule collection à la fois ; les environnements globaux ne sont pas lus.
+- Les environnements globaux ne sont pas lus. Un seul envoi à la fois.
+- L'historique ne garde pas le corps ni les en-têtes envoyés.
 - Les balises `{% … %}` d'Insomnia (`response`, `uuid`, `now`…), OAuth, Digest, NTLM, AWS et les certificats clients
   ne sont pas pris en charge : l'envoi échoue avec un message, sauf les certificats clients, qui sont ignorés.
 - Un en-tête redéfini plus près de la requête remplace celui du parent ; Insomnia joint certaines valeurs par une virgule.
@@ -66,8 +79,8 @@ Insomnia ne voit les changements qu'après une réimportation du fichier.
 ## Code
 
 `src/model.rs` import · `src/render.rs` variables · `src/script.rs` et `assets/js/prelude.js` scripts ·
-`src/save.rs` enregistrement · `src/prefs.rs` préférences · `src/tree.rs` arborescence et tri · `src/edit.rs` types de corps, authentification et import d'URL · `src/http.rs` envoi · `src/pipeline.rs` déroulé · `src/vars.rs` valeur des variables affichées ·
-`src/main.rs` interface · `src/sidebar.rs` menu de gauche · `src/table.rs` tableau nom / valeur · `src/input.rs` champs à variables · `src/look.rs` pastilles, icônes et indicateurs · `src/theme.rs` et `assets/theme.json` thème et panneaux · `tests/end_to_end.rs` tests.
+`src/save.rs` enregistrement · `src/history.rs` historique · `src/prefs.rs` préférences · `src/tree.rs` arborescence et tri · `src/edit.rs` types de corps, authentification et import d'URL · `src/http.rs` envoi · `src/pipeline.rs` déroulé · `src/vars.rs` valeur des variables affichées ·
+`src/main.rs` interface · `src/workspace.rs` collections et enregistrement automatique · `src/environments.rs` environnements · `src/runs.rs` envoi et historique · `src/sidebar.rs` menu de gauche · `src/table.rs` tableau nom / valeur · `src/input.rs` champs à variables · `src/look.rs` pastilles, icônes et indicateurs · `src/theme.rs` et `assets/theme.json` thème et panneaux · `tests/end_to_end.rs` tests.
 
 `assets/icon/icon.svg` est l'icône d'origine ; `icon.ico` en est tiré (16 à 256 px) et `build.rs` l'intègre à l'exécutable.
 

@@ -314,7 +314,7 @@ collection:
     assert_eq!(who(Some(find(&c, "r")), 1), ok("folder", "dossier « Folder »"));
     // La saisie en cours remplace l'environnement affiché.
     let live = json!({ "who": "typed" }).as_object().cloned();
-    assert_eq!(show(None, 1, live, "{{ _.who }}"), ok("typed", "environnement « Dev »"));
+    assert_eq!(show(None, 1, live.map(|vars| (1, vars)), "{{ _.who }}"), ok("typed", "environnement « Dev »"));
     assert!(show(None, 0, None, "{{ _.url }}").1.unwrap().ends_with("/x"));
     assert_eq!(show(None, 0, None, "{{ _['list'].a }}").2.unwrap(), "environnement de base");
     let missing = show(None, 0, None, "{{ _.nope }}");
@@ -612,4 +612,105 @@ collection:
     let custom = |name: &str| saved["collection"].as_array().unwrap().iter().find(|i| i["name"] == name).unwrap()["custom"].clone();
     assert_eq!([custom("one"), custom("two"), custom("renamed")], [json!(1), json!(2), json!(3)]);
     std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn environments_are_managed_and_saved() {
+    use insomnia_lite::save::Document;
+    let read = |path: &std::path::Path| serde_yaml_ng::from_str::<Value>(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let folder = std::env::temp_dir().join(format!("insomnia-lite-envs-{}", std::process::id()));
+    let (mut document, mut c) = Document::create(&folder, "Neuve").unwrap();
+    assert_eq!((c.name.as_str(), c.envs.len(), c.nodes.len()), ("Neuve", 1, 0));
+    // Une collection sans changement n'est pas réécrite autrement.
+    let blank = read(&document.path);
+    document.save(&mut c).unwrap();
+    assert_eq!(read(&document.path), blank);
+    std::fs::remove_dir_all(&folder).unwrap();
+
+    let source = "type: collection.insomnia.rest/5.0
+name: T
+environments:
+  name: Base
+  data: { v: base }
+  subEnvironments:
+    - { name: A, color: red, meta: { id: env_a, modified: 1 }, data: { v: a } }
+    - { name: B, color: blue, meta: { id: env_b, modified: 1 }, data: { v: b } }
+";
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("t.yaml");
+    std::fs::write(&path, source).unwrap();
+    let (mut document, mut c) = Document::open(&path).unwrap();
+    let copy = c.duplicate_env(1);
+    c.envs[copy].data.insert("v".into(), json!("copie"));
+    let new = c.add_env("Neuf");
+    c.envs[new].data.insert("n".into(), json!(1));
+    c.name = "Renommée".into();
+    document.save(&mut c).unwrap();
+    // Les enregistrements suivants partent du fichier déjà réécrit.
+    c.envs[3].name = "B2".into();
+    c.envs.remove(1);
+    document.save(&mut c).unwrap();
+    let saved = read(&path);
+    std::fs::remove_dir_all(&folder).unwrap();
+
+    assert_eq!(saved["name"], "Renommée");
+    let envs = saved["environments"]["subEnvironments"].as_array().unwrap();
+    let summary: Vec<_> = envs.iter().map(|e| json!([e["name"], e["color"], e["data"]])).collect();
+    assert_eq!(json!(summary), json!([["A (copie)", "red", { "v": "copie" }], ["B2", "blue", { "v": "b" }], ["Neuf", null, { "n": 1 }]]));
+    assert_eq!(envs[1]["meta"]["id"], "env_b");
+    assert!(envs[0]["meta"]["id"] != "env_a" && envs[0]["meta"]["id"] == json!(c.envs[1].id));
+}
+
+#[test]
+fn history_keeps_the_last_runs() {
+    use insomnia_lite::history::{History, KEPT};
+    let root = std::env::temp_dir().join(format!("insomnia-lite-history-{}", std::process::id()));
+    let (_, outcome) = scripted("insomnia.environment.set('v', 1); console.log('avant\\nsuite')", "insomnia.test('ok', () => {})");
+    let history = History::new(&root, "a.yaml", "req_1");
+    assert!(history.entries().is_empty());
+    for _ in 0..KEPT + 2 {
+        // Même date : chaque envoi est tout de même conservé à part.
+        history.record(1000, "POST", "Base", &outcome).unwrap();
+    }
+    let entries = history.entries();
+    assert_eq!((entries.len(), entries[0].at, entries[KEPT - 1].at), (KEPT, 1000 + KEPT as u64 + 1, 1002));
+    assert_eq!((entries[0].method.as_str(), entries[0].status, entries[0].env.as_str()), ("POST", Some(200), "Base"));
+
+    let (entry, read) = history.read(entries[0].at).unwrap();
+    let (sent, kept) = (outcome.response.as_ref().unwrap(), read.response.as_ref().unwrap());
+    assert_eq!((&kept.body, &kept.headers, entry.size), (&sent.body, &sent.headers, sent.body.len()));
+    assert_eq!((read.logs[0].text.as_str(), read.tests[0].name.as_str()), ("avant\nsuite", "ok"));
+
+    let failed = Outcome { error: Some("hôte introuvable".into()), ..Default::default() };
+    let other = History::new(&root, "b.yaml", "req_1");
+    let at = other.record(5, "GET", "Base", &failed).unwrap();
+    let (entry, read) = other.read(at).unwrap();
+    assert_eq!((entry.status, read.error.as_deref(), read.response.is_none()), (None, Some("hôte introuvable"), true));
+
+    history.clear().unwrap();
+    assert_eq!((history.entries().len(), other.entries().len()), (0, 1));
+    History::clear_collection(&root, "b.yaml").unwrap();
+    assert!(other.entries().is_empty());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn workspace_preferences_survive_a_restart() {
+    let folder = std::env::temp_dir().join(format!("insomnia-lite-workspace-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let (path, known) = (folder.join("preferences.json"), folder.join("c.yaml").display().to_string());
+    std::fs::write(&known, "").unwrap();
+    // Préférences d'une version à une seule collection : les fichiers encore présents sont repris.
+    std::fs::write(&path, json!({ "collections": { &known: { "used": {} }, "absent.yaml": {} } }).to_string()).unwrap();
+    let mut prefs = Preferences::load(&path).unwrap();
+    assert_eq!(prefs.workspace(), [known.clone()]);
+    prefs.set_workspace(&["b.yaml".into(), known.clone()]);
+    prefs.set_active_env(&known, "env_1");
+    prefs.set_collapsed(&known, true);
+    prefs.forget("absent.yaml");
+    prefs.save(&path).unwrap();
+    let prefs = Preferences::load(&path).unwrap();
+    assert_eq!(prefs.workspace(), ["b.yaml".to_owned(), known.clone()]);
+    assert_eq!((prefs.active_env(&known), prefs.collapsed(&known), prefs.collapsed("b.yaml")), ("env_1", true, false));
+    std::fs::remove_dir_all(&folder).unwrap();
 }

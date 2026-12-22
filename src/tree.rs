@@ -1,6 +1,6 @@
 //! Modification et tri de l'arborescence. Un nœud garde son indice toute la session :
 //! une suppression le détache de son parent sans déplacer les autres.
-use crate::model::{Collection, Kind, Node, Request, Scripts, Vars};
+use crate::model::{Collection, Kind, Node, Request, Scripts, Vars, new_id};
 use serde_json::Value;
 use std::{cmp::Reverse, collections::HashMap};
 
@@ -31,10 +31,8 @@ impl Sort {
 }
 
 fn blank(name: &str, kind: Kind, prefix: &str) -> Node {
-    let mut seed = [0u8; 16];
-    getrandom::fill(&mut seed).expect("générateur aléatoire du système");
     Node {
-        id: format!("{prefix}_{:032x}", u128::from_ne_bytes(seed)),
+        id: new_id(prefix),
         name: name.into(),
         parent: None,
         position: 0,
@@ -183,8 +181,11 @@ impl Collection {
         out
     }
 
-    /// Rattache les nœuds au fichier qui vient d'être écrit, relu dans `saved`.
+    /// Rattache les nœuds et les environnements au fichier qui vient d'être écrit, relu dans `saved`.
     pub(crate) fn saved_as(&mut self, saved: &Collection) {
+        for (i, env) in self.envs.iter_mut().enumerate() {
+            (env.source, env.template) = (Some(i), None);
+        }
         let mut stack = vec![(None, None)];
         while let Some((mine, theirs)) = stack.pop() {
             for (position, index) in self.file_order(mine).into_iter().enumerate() {

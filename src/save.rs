@@ -1,6 +1,6 @@
 //! Enregistrement dans l'export d'origine : seules les valeurs modifiées changent,
 //! les champs inconnus du prototype sont conservés.
-use crate::model::{Body, Collection, FormPart, Kind, Node, Pair, Request, Vars};
+use crate::model::{Body, Collection, Env, FormPart, Kind, Node, Pair, Request, Vars, new_id};
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
 use std::{
@@ -27,6 +27,14 @@ impl Document {
         Ok((Self { path, source: source.into() }, collection))
     }
 
+    /// Crée une collection vide dans un nouveau fichier du dossier `folder`.
+    pub fn create(folder: &Path, name: &str) -> Result<(Self, Collection)> {
+        std::fs::create_dir_all(folder).with_context(|| format!("création de {}", folder.display()))?;
+        let path = folder.join(format!("{}.yaml", new_id("collection")));
+        replace_file(&path, &blank(name)?)?;
+        Self::open(&path)
+    }
+
     /// Vrai si le fichier a été modifié ou supprimé par un autre programme.
     pub fn changed_on_disk(&self) -> bool {
         std::fs::read(&self.path).map_or(true, |bytes| bytes != self.source.as_bytes())
@@ -40,6 +48,24 @@ impl Document {
         collection.saved_as(&saved);
         Ok(())
     }
+}
+
+/// Texte d'une nouvelle collection vide.
+fn blank(name: &str) -> Result<String> {
+    let now = now()?;
+    let meta = |prefix| json!({ "id": new_id(prefix), "created": now, "modified": now });
+    Ok(serde_yaml_ng::to_string(&json!({
+        "type": "collection.insomnia.rest/5.0",
+        "schema_version": "5.1",
+        "name": name,
+        "meta": meta("wrk"),
+        "collection": [],
+        "environments": { "name": "Base Environment", "meta": meta("env"), "data": {} },
+    }))?)
+}
+
+fn now() -> Result<u64> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64)
 }
 
 /// Écriture à côté puis remplacement : une coupure ne laisse jamais un fichier tronqué.
@@ -60,22 +86,12 @@ pub(crate) fn replace_file(path: &Path, text: &str) -> Result<()> {
 pub fn updated(source: &str, collection: &Collection) -> Result<String> {
     let original = Collection::parse(source)?;
     let mut doc: Value = serde_yaml_ng::from_str(source)?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
+    let now = now()?;
 
-    for (i, (old, new)) in original.envs.iter().zip(&collection.envs).enumerate() {
-        if old.data != new.data {
-            if !doc["environments"].is_object() {
-                doc["environments"] = json!({ "name": "Base Environment" });
-            }
-            let env = match i {
-                0 => &mut doc["environments"],
-                _ => &mut doc["environments"]["subEnvironments"][i - 1],
-            };
-            set_vars(env, "data", &new.data)?;
-            touch(env, now);
-        }
+    if original.name != collection.name {
+        doc["name"] = json!(collection.name);
     }
-
+    set_envs(&mut doc, &original, collection, now)?;
     if original.auth != collection.auth {
         set_auth(&mut doc, &collection.auth);
     }
@@ -97,6 +113,51 @@ pub fn updated(source: &str, collection: &Collection) -> Result<String> {
     } else {
         serde_yaml_ng::to_string(&doc)?
     })
+}
+
+fn set_envs(doc: &mut Value, original: &Collection, collection: &Collection, now: u64) -> Result<()> {
+    let same = |(i, new): (usize, &Env)| {
+        let old = original.envs.get(i);
+        new.source == Some(i) && old.is_some_and(|old| old.name == new.name && old.data == new.data)
+    };
+    if original.envs.len() == collection.envs.len() && collection.envs.iter().enumerate().all(same) {
+        return Ok(());
+    }
+    if !doc["environments"].is_object() {
+        doc["environments"] = json!({ "name": "Base Environment" });
+    }
+    let base = &mut doc["environments"];
+    if original.envs[0].data != collection.envs[0].data {
+        set_vars(base, "data", &collection.envs[0].data)?;
+        touch(base, now);
+    }
+    let old = base["subEnvironments"].as_array().cloned().unwrap_or_default();
+    let mut list = vec![];
+    for env in &collection.envs[1..] {
+        let (mut item, before) = match env.source.or(env.template) {
+            Some(i) => (old[i - 1].clone(), original.envs[i].clone()),
+            None => (json!({ "name": "", "meta": { "isPrivate": false }, "data": {} }), Env::default()),
+        };
+        if env.source.is_none() {
+            set_sort_key(&mut item, now as f64);
+            item["meta"]["id"] = json!(env.id);
+            item["meta"]["created"] = json!(now);
+        }
+        if before.name != env.name {
+            item["name"] = json!(env.name);
+        }
+        if before.data != env.data {
+            set_vars(&mut item, "data", &env.data)?;
+        }
+        if env.source.is_none() || before.name != env.name || before.data != env.data {
+            touch(&mut item, now);
+        }
+        list.push(item);
+    }
+    if !(old.is_empty() && list.is_empty()) {
+        base["subEnvironments"] = Value::Array(list);
+    }
+    Ok(())
 }
 
 /// Écrit l'arborescence en reprenant les éléments du fichier d'origine.

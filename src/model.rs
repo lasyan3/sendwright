@@ -80,6 +80,12 @@ pub struct Node {
 
 #[derive(Clone, Debug, Default)]
 pub struct Env {
+    /// Vide si le fichier n'en donne pas.
+    pub id: String,
+    /// Indice dans le fichier au dernier chargement ou enregistrement ; `None` s'il n'y est pas encore.
+    pub source: Option<usize>,
+    /// Pour une copie pas encore enregistrée : `source` de l'original.
+    pub template: Option<usize>,
     pub name: String,
     pub data: Vars,
 }
@@ -94,6 +100,13 @@ pub struct Collection {
     pub roots: Vec<usize>,
     /// Indice 0 : environnement de base. Les suivants : sous-environnements.
     pub envs: Vec<Env>,
+}
+
+/// Identifiant aléatoire, de la forme utilisée par Insomnia.
+pub(crate) fn new_id(prefix: &str) -> String {
+    let mut seed = [0u8; 16];
+    getrandom::fill(&mut seed).expect("générateur aléatoire du système");
+    format!("{prefix}_{:032x}", u128::from_ne_bytes(seed))
 }
 
 fn text(v: &Value, key: &str) -> String {
@@ -128,7 +141,12 @@ fn scripts(v: &Value) -> Scripts {
 }
 
 fn env(v: &Value) -> Env {
-    Env { name: text(v, "name"), data: v["data"].as_object().cloned().unwrap_or_default() }
+    Env {
+        id: text(&v["meta"], "id"),
+        name: text(v, "name"),
+        data: v["data"].as_object().cloned().unwrap_or_default(),
+        ..Default::default()
+    }
 }
 
 fn body(v: &Value) -> (Option<String>, Body) {
@@ -169,6 +187,9 @@ impl Collection {
         let base = &doc["environments"];
         let mut envs = vec![env(base)];
         envs.extend(list(base, "subEnvironments").iter().map(env));
+        for (i, env) in envs.iter_mut().enumerate() {
+            env.source = Some(i);
+        }
         let mut c = Collection {
             name: text(&doc, "name"),
             headers: pairs(&doc, "headers"),
@@ -231,6 +252,31 @@ impl Collection {
         let children = self.add_children(list(v, "children"), Some(index));
         self.nodes[index].children = children;
         index
+    }
+
+    /// Nom affiché d'un environnement.
+    pub fn env_label(&self, index: usize) -> String {
+        match self.envs.get(index).map_or("", |e| e.name.trim()) {
+            _ if index == 0 => "Environnement de base".into(),
+            "" => format!("Environnement {index}"),
+            name => name.into(),
+        }
+    }
+
+    /// Ajoute un sous-environnement vide à la fin de la liste.
+    pub fn add_env(&mut self, name: &str) -> usize {
+        self.envs.push(Env { id: new_id("env"), name: name.into(), ..Default::default() });
+        self.envs.len() - 1
+    }
+
+    /// Copie un environnement juste après l'original. Une copie de l'environnement de base devient un sous-environnement.
+    pub fn duplicate_env(&mut self, index: usize) -> usize {
+        let original = &self.envs[index];
+        let name = if index == 0 { "Base (copie)".into() } else { format!("{} (copie)", original.name) };
+        let template = if index == 0 { None } else { original.source.or(original.template) };
+        let copy = Env { id: new_id("env"), name, source: None, template, data: original.data.clone() };
+        self.envs.insert(index + 1, copy);
+        index + 1
     }
 
     /// Dossiers parents, de la racine vers la requête.

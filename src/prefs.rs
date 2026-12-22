@@ -85,6 +85,47 @@ impl Preferences {
         used[request] = json!(at);
     }
 
+    /// Fichiers des collections de l'espace de travail, dans l'ordre d'affichage.
+    pub fn workspace(&self) -> Vec<String> {
+        match self.source.get("workspace").and_then(Value::as_array) {
+            Some(paths) => paths.iter().filter_map(|p| p.as_str().map(str::to_owned)).collect(),
+            // Fichier d'une version à une seule collection : reprend celles qui y ont servi.
+            None => {
+                let known = self.source.get("collections").and_then(Value::as_object);
+                known.into_iter().flatten().map(|(path, _)| path.clone()).filter(|p| Path::new(p).exists()).collect()
+            }
+        }
+    }
+
+    pub fn set_workspace(&mut self, paths: &[String]) {
+        self.source.insert("workspace".into(), json!(paths));
+    }
+
+    /// Identifiant du sous-environnement actif d'une collection ; vide pour l'environnement de base.
+    pub fn active_env(&self, collection: &str) -> &str {
+        self.collection(collection)["environment"].as_str().unwrap_or_default()
+    }
+
+    pub fn set_active_env(&mut self, collection: &str, id: &str) {
+        self.collection_mut(collection)["environment"] = json!(id);
+    }
+
+    /// La collection est repliée dans l'arbre.
+    pub fn collapsed(&self, collection: &str) -> bool {
+        self.collection(collection)["collapsed"] == true
+    }
+
+    pub fn set_collapsed(&mut self, collection: &str, collapsed: bool) {
+        self.collection_mut(collection)["collapsed"] = json!(collapsed);
+    }
+
+    /// Oublie les réglages d'une collection supprimée.
+    pub fn forget(&mut self, collection: &str) {
+        if let Some(all) = self.source.get_mut("collections").and_then(Value::as_object_mut) {
+            all.shift_remove(collection);
+        }
+    }
+
     fn collection(&self, path: &str) -> &Value {
         self.source.get("collections").map_or(&Value::Null, |all| &all[path])
     }
@@ -119,13 +160,17 @@ impl Preferences {
     }
 }
 
-/// `%APPDATA%\insomnia-lite\preferences.json` sous Windows, `~/.config/insomnia-lite/preferences.json` ailleurs.
 pub fn default_path() -> Option<PathBuf> {
+    Some(folder()?.join("preferences.json"))
+}
+
+/// Données de l'application : `%APPDATA%\insomnia-lite` sous Windows, `~/.config/insomnia-lite` ailleurs.
+pub fn folder() -> Option<PathBuf> {
     let folder = |name| env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     let base = if cfg!(windows) {
         folder("APPDATA")
     } else {
         folder("XDG_CONFIG_HOME").or_else(|| Some(folder("HOME")?.join(".config")))
     };
-    Some(base?.join("insomnia-lite").join("preferences.json"))
+    Some(base?.join("insomnia-lite"))
 }

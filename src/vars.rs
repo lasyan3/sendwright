@@ -64,13 +64,13 @@ fn first_name(expression: &str) -> &str {
 }
 
 impl Scope {
-    /// `live` : contenu en cours de saisie de l'environnement `env`, s'il est valide.
-    pub fn new(collection: &Collection, node: Option<usize>, env: usize, live: Option<Vars>) -> Self {
+    /// `live` : environnement en cours de modification et son contenu, s'il est valide.
+    pub fn new(collection: &Collection, node: Option<usize>, env: usize, live: Option<(usize, Vars)>) -> Self {
         let mut layers = vec![];
         for index in if env == 0 { vec![0] } else { vec![0, env] } {
             let Some(e) = collection.envs.get(index) else { continue };
             let name = if index == 0 { "environnement de base".into() } else { format!("environnement « {} »", e.name) };
-            let data = live.as_ref().filter(|_| index == env).unwrap_or(&e.data);
+            let data = live.as_ref().filter(|(edited, _)| *edited == index).map_or(&e.data, |(_, vars)| vars);
             layers.push((name, data.clone()));
         }
         for i in node.map(|n| collection.ancestors(n)).unwrap_or_default() {
