@@ -1,0 +1,232 @@
+//! Envois réels vers un petit serveur local qui renvoie ce qu'il reçoit.
+use insomnia_lite::{
+    http::Client,
+    model::{Collection, Kind},
+    pipeline::{self, Outcome},
+};
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+};
+
+/// `/echo` renvoie méthode, URL, en-têtes et corps ; `/status/N` renvoie N ; `/redirect` renvoie vers `/echo`.
+fn server() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let mut first = line.split_whitespace().map(str::to_owned);
+                let (method, url) = (first.next().unwrap(), first.next().unwrap());
+                let mut headers = serde_json::Map::new();
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    let Some((k, v)) = line.trim_end().split_once(':') else { break };
+                    headers.insert(k.to_lowercase(), json!(v.trim()));
+                }
+                let length = headers.get("content-length").and_then(|l| l.as_str()?.parse().ok()).unwrap_or(0);
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let (status, extra) = match url.as_str() {
+                    "/redirect" => (302, "Location: /echo\r\n"),
+                    u if u.starts_with("/status/") => (u[8..].parse().unwrap(), ""),
+                    _ => (200, "Set-Cookie: session=abc; Path=/\r\n"),
+                };
+                let out = json!({ "method": method, "url": url, "headers": headers, "body": String::from_utf8_lossy(&body) }).to_string();
+                write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nConnection: close\r\n{extra}Content-Length: {}\r\n\r\n{out}", out.len()).unwrap();
+            });
+        }
+    });
+    address
+}
+
+fn find(c: &Collection, name: &str) -> usize {
+    c.nodes.iter().position(|n| n.name == name && matches!(n.kind, Kind::Request(_))).unwrap_or_else(|| panic!("{name}"))
+}
+
+fn echo(o: &Outcome) -> Value {
+    assert_eq!(o.error, None);
+    serde_json::from_slice(&o.response.as_ref().unwrap().body).unwrap()
+}
+
+fn collection(yaml: &str) -> Collection {
+    let head = "type: collection.insomnia.rest/5.0\nname: T\n";
+    Collection::parse(&format!("{head}{}", yaml.replace("HOST", &server()))).unwrap()
+}
+
+fn fixture(name: &str) -> Collection {
+    let path = format!("{}/tests/fixtures/{name}.yaml", env!("CARGO_MANIFEST_DIR"));
+    Collection::parse(&std::fs::read_to_string(path).unwrap().replace("http://127.0.0.1:4010", &server())).unwrap()
+}
+
+/// Requête unique avec un script pré-requête et un script post-réponse.
+fn scripted(pre: &str, after: &str) -> (Collection, Outcome) {
+    let doc = json!({ "type": "collection.insomnia.rest/5.0", "name": "T",
+        "environments": { "name": "Base", "data": { "host": server(), "a": 1 } },
+        "collection": [{ "name": "r", "method": "POST", "url": "{{ _.host }}/echo", "meta": { "id": "req_1" },
+            "body": { "mimeType": "application/json", "text": "{\"v\":\"{{ _.v }}\"}" },
+            "scripts": { "preRequest": pre, "afterResponse": after } }] });
+    let mut c = Collection::parse(&doc.to_string()).unwrap();
+    let mut o = pipeline::run(&c, 0, 0, &Client::default());
+    o.apply(&mut c);
+    (c, o)
+}
+
+#[test]
+fn environment_cascade_matches_insomnia() {
+    let c = fixture("environment-cascade-collection");
+    let send = |name, env| {
+        let e = echo(&pipeline::run(&c, find(&c, name), env, &Client::default()));
+        serde_json::from_str::<Value>(e["body"].as_str().unwrap()).unwrap()
+    };
+    assert_eq!(send("cascade request no folder", 0)["cascadeVar"], "fromBase");
+    assert_eq!(send("cascade request no folder", 1)["cascadeVar"], "fromSubA");
+    assert_eq!(send("cascade request", 1), json!({ "cascadeVar": "fromFolder", "subOnlyVar": "subOnly_A" }));
+    assert_eq!(send("inner request", 1), json!({ "cascadeVar": "fromFolder", "folderOverride": "fromInnerFolder" }));
+}
+
+#[test]
+fn folder_scripts_run_from_root_to_request() {
+    let c = fixture("pre-request-collection");
+    let o = pipeline::run(&c, find(&c, "manipulate folder envs"), 0, &Client::default());
+    let body: Value = serde_json::from_str(echo(&o)["body"].as_str().unwrap()).unwrap();
+    for key in ["folder1ValByReq", "folder1ValByFolder1", "folder1ValByFolder2ByName"] {
+        assert_eq!(body[key], 1, "{key}");
+    }
+    for key in ["folder2ValByReq", "valFound", "valFoundByFolder1", "valFoundByFolder2"] {
+        assert_eq!(body[key], 2, "{key}");
+    }
+}
+
+#[test]
+fn request_parts_are_sent() {
+    let c = collection(
+        r#"
+headers: [{ name: X-Level, value: collection }, { name: X-Root, value: "1" }]
+environments: { name: Base, data: { id: "a b", token: t0k, nested: { list: [x, y] } } }
+collection:
+  - name: get
+    method: GET
+    url: "HOST/users/:id?z=1"
+    pathParameters: [{ name: id, value: "{{ _.id }}" }]
+    parameters: [{ name: q, value: "é&{{ _.nested.list[1] }}" }, { name: off, value: "1", disabled: true }]
+    headers: [{ name: x-level, value: request }]
+    authentication: { type: bearer, token: "{{ token }}" }
+  - name: form
+    method: PUT
+    url: HOST/echo
+    body: { mimeType: application/x-www-form-urlencoded, params: [{ name: a, value: "1 2" }] }
+    authentication: { type: basic, username: u, password: p }
+  - name: multipart
+    method: POST
+    url: HOST/echo
+    body: { mimeType: multipart/form-data, params: [{ name: f, value: v }] }
+  - name: getbody
+    method: GET
+    url: HOST/echo
+    body: { mimeType: text/plain, text: hi }
+  - name: redirect
+    method: GET
+    url: HOST/redirect
+  - name: noredirect
+    method: GET
+    url: HOST/redirect
+    settings: { followRedirects: "off" }
+  - name: missing
+    method: GET
+    url: "HOST/{{ _.absent }}"
+  - name: digest
+    method: GET
+    url: HOST/echo
+    authentication: { type: digest }
+"#,
+    );
+    let send = |name| pipeline::run(&c, find(&c, name), 0, &Client::default());
+    let get = echo(&send("get"));
+    assert_eq!(get["url"], "/users/a%20b?z=1&q=%C3%A9%26y");
+    assert_eq!(get["headers"]["x-level"], "request");
+    assert_eq!(get["headers"]["x-root"], "1");
+    assert_eq!(get["headers"]["authorization"], "Bearer t0k");
+    let form = echo(&send("form"));
+    assert_eq!((&form["method"], &form["body"]), (&json!("PUT"), &json!("a=1%202")));
+    assert_eq!(form["headers"]["content-type"], "application/x-www-form-urlencoded");
+    assert_eq!(form["headers"]["authorization"], "Basic dTpw");
+    let multipart = echo(&send("multipart"));
+    assert!(multipart["body"].as_str().unwrap().contains("name=\"f\"\r\n\r\nv\r\n"));
+    assert_eq!(echo(&send("getbody"))["body"], "hi");
+    assert_eq!(echo(&send("redirect"))["url"], "/echo");
+    assert_eq!(send("noredirect").response.unwrap().status, 302);
+    assert!(send("missing").error.unwrap().contains("variable introuvable"));
+    assert!(send("digest").error.unwrap().contains("digest"));
+}
+
+#[test]
+fn scripts_change_the_request_and_persist_variables() {
+    let (c, o) = scripted(
+        r#"
+        pm.environment.set('v', 'from script');
+        pm.variables.set('local', 1);
+        pm.request.headers.upsert({ key: 'X-Sig', value: require('crypto-js').MD5('a').toString() });
+        pm.request.url.addQueryParams('k=v');
+        await new Promise(r => setTimeout(r, 20));
+        console.log('a =', pm.environment.get('a'), { b: 2 }, pm.environment.replaceIn('{{ a }}!'));
+        "#,
+        r#"
+        const body = pm.response.json();
+        pm.test('ok', () => { pm.response.to.have.status(200); pm.expect(body.url).to.equal('/echo?k=v'); });
+        pm.test('fails', () => pm.expect(1).to.equal(2));
+        pm.test('async', async () => { const r = await pm.sendRequest(pm.environment.get('host') + '/status/404'); pm.expect(r.code).to.eql(404); });
+        pm.sendRequest({ url: pm.environment.get('host') + '/echo', method: 'POST', body: 'x' }, (err, r) => pm.environment.set('cb', r.json().body));
+        pm.expect(pm.variables.get('local')).to.equal(1);
+        pm.expect(require('lodash').VERSION).to.equal(_.VERSION);
+        pm.expect(_.chunk([1, 2, 3], 2).length).to.equal(2);
+        pm.expect(pm.cookies.get('session')).to.equal('abc');
+        pm.environment.set('id', require('uuid').v4().length + require('moment')('2020-01-02').format('YYYY'));
+        "#,
+    );
+    let e = echo(&o);
+    assert_eq!(e["body"], "{\"v\":\"from script\"}");
+    assert_eq!(e["headers"]["x-sig"], "0cc175b9c0f1b6a831c399e269772661");
+    assert_eq!(o.logs[0].text, "a = 1 {\"b\":2} 1!");
+    let tests: Vec<_> = o.tests.iter().map(|t| (t.name.as_str(), t.status.as_str())).collect();
+    assert_eq!(tests, [("ok", "passed"), ("fails", "failed"), ("async", "passed")]);
+    assert_eq!(c.envs[0].data["cb"], "x");
+    assert_eq!(c.envs[0].data["id"], "362020");
+    assert!(!c.envs[0].data.contains_key("local"));
+}
+
+#[test]
+fn script_failures_are_reported() {
+    let (_, o) = scripted("throw new Error('boom')", "");
+    assert!(o.response.is_none() && o.error.unwrap().contains("boom"));
+    let (_, o) = scripted("syntax error here", "");
+    assert!(o.response.is_none() && o.error.is_some());
+    let (_, o) = scripted("pm.environment.set('v', 1); await new Promise(() => {})", "");
+    assert!(o.error.unwrap().contains("promesse"));
+    let (_, o) = scripted("pm.environment.set('v', 1)", "null.x");
+    assert!(o.response.is_some() && o.error.unwrap().contains("post-réponse"));
+    let (_, o) = scripted("pm.execution.skipRequest()", "");
+    assert!(o.response.is_none() && o.error.unwrap().contains("skipRequest"));
+    let (_, o) = scripted("const f = () => f() + 1; f()", "");
+    assert!(o.error.unwrap().contains("call stack"));
+    let (_, o) = scripted("require('fs')", "");
+    assert!(o.error.unwrap().contains("non disponible"));
+}
+
+/// Nécessite Internet : `cargo test -- --ignored`.
+#[test]
+#[ignore]
+fn https_uses_the_system_certificates() {
+    let send = |url: &str| {
+        let doc = json!({ "type": "collection.insomnia.rest/5.0", "collection": [{ "name": "r", "method": "GET", "url": url }] });
+        pipeline::run(&Collection::parse(&doc.to_string()).unwrap(), 0, 0, &Client::default())
+    };
+    assert_eq!(send("https://example.com").response.unwrap().status, 200);
+    assert!(send("https://expired.badssl.com").error.unwrap().contains("échec de l'envoi"));
+}
