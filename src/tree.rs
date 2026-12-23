@@ -24,10 +24,6 @@ impl Sort {
         (Sort::NameDesc, "name-desc", "Nom (Z → A)"),
         (Sort::Recent, "recent", "Utilisées récemment d'abord"),
     ];
-
-    pub fn label(self) -> &'static str {
-        Self::ALL.iter().find(|(sort, ..)| *sort == self).map_or("", |(.., label)| label)
-    }
 }
 
 fn blank(name: &str, kind: Kind, prefix: &str) -> Node {
@@ -70,6 +66,12 @@ impl Collection {
             Some(i) => &mut self.nodes[i].children,
             None => &mut self.roots,
         }
+    }
+
+    /// Ajoute un nœud hors de l'arborescence : il n'est ni affiché ni enregistré avec elle.
+    pub fn add_detached(&mut self, node: Node) -> usize {
+        self.nodes.push(node);
+        self.nodes.len() - 1
     }
 
     /// Ajoute un nœud à la fin d'un dossier, ou de la racine.

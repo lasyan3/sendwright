@@ -19,11 +19,13 @@ use insomnia_lite::{
     tree::Sort,
 };
 use crate::workspace::Book;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{cmp::Reverse, time::{SystemTime, UNIX_EPOCH}};
 
-/// Nom en cours de modification dans l'arbre.
+/// Nom en cours de modification.
 pub struct Rename {
     target: Target,
+    /// Le champ est dans l'onglet de la requête plutôt que dans l'arbre.
+    in_tab: bool,
     state: Entity<InputState>,
     _subscription: Subscription,
 }
@@ -31,14 +33,45 @@ pub struct Rename {
 type Action = fn(&mut LiteApp, Target, &mut Window, &mut Context<LiteApp>);
 
 impl LiteApp {
-    fn sort(&self, book: usize) -> Sort {
-        self.prefs.sort(&self.books[book].path)
-    }
-
-    fn set_sort(&mut self, book: usize, sort: Sort, cx: &mut Context<Self>) {
-        self.prefs.set_sort(&self.books[book].path, sort);
+    fn set_sort(&mut self, sort: Sort, cx: &mut Context<Self>) {
+        self.prefs.set_sort(sort);
         self.save_prefs(cx);
         self.rebuild_rows();
+        self.follow_request();
+        cx.notify();
+    }
+
+    /// Collections dans l'ordre d'affichage : le tri s'applique aussi à elles.
+    pub fn sorted_books(&self) -> Vec<usize> {
+        let mut books = self.shown.clone();
+        let name = |i: &usize| self.books[*i].name().to_lowercase();
+        match self.prefs.sort() {
+            Sort::Manual => {}
+            Sort::NameAsc => books.sort_by_cached_key(name),
+            Sort::NameDesc => books.sort_by_cached_key(|i| Reverse(name(i))),
+            Sort::Recent => books.sort_by_cached_key(|i| Reverse(self.prefs.used(&self.books[*i].path).into_values().max())),
+        }
+        books
+    }
+
+    /// Garde la requête affichée visible quand l'arbre change d'ordre.
+    fn follow_request(&self) {
+        if let Some(key) = self.key() {
+            self.show_row(Target::Node(key));
+        }
+    }
+
+    /// Déplie l'arbre jusqu'à la requête affichée et la fait défiler dans la partie visible.
+    pub fn show_in_tree(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.key().filter(|key| !self.is_draft(*key)) else { return };
+        let Key { book, node } = key;
+        self.expanded.extend(self.books[book].collection.ancestors(node).into_iter().map(|node| Key { book, node }));
+        if self.prefs.collapsed(&self.books[book].path) {
+            self.set_collapsed(book, false, cx);
+        } else {
+            self.rebuild_rows();
+        }
+        self.follow_request();
         cx.notify();
     }
 
@@ -51,17 +84,18 @@ impl LiteApp {
             self.save_prefs(cx);
         }
         self.rebuild_rows();
+        self.follow_request();
     }
 
     pub fn rebuild_rows(&mut self) {
         self.rows = vec![(Target::Workspace, 0)];
-        for book in self.shown.iter().copied() {
+        for book in self.sorted_books() {
             self.rows.push((Target::Root(book), 1));
             let Book { collection, path, .. } = &self.books[book];
             if self.prefs.collapsed(path) {
                 continue;
             }
-            let (sort, used) = (self.prefs.sort(path), self.prefs.used(path));
+            let (sort, used) = (self.prefs.sort(), self.prefs.used(path));
             let children = |parent| collection.sorted(parent, sort, &used).into_iter().rev();
             let mut stack: Vec<_> = children(None).map(|i| (i, 2)).collect();
             while let Some((node, depth)) = stack.pop() {
@@ -107,7 +141,7 @@ impl LiteApp {
         cx.notify();
     }
 
-    fn node(&self, key: Key) -> &Node {
+    pub fn node(&self, key: Key) -> &Node {
         &self.books[key.book].collection.nodes[key.node]
     }
 
@@ -164,6 +198,15 @@ impl LiteApp {
     pub fn start_rename(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         self.rebuild_rows();
         self.show_row(target);
+        self.edit_name(target, false, window, cx);
+    }
+
+    /// Modifie le nom d'une requête directement dans son onglet.
+    pub fn rename_tab(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit_name(Target::Node(key), true, window, cx);
+    }
+
+    fn edit_name(&mut self, target: Target, in_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
         // Le menu rend d'abord le focus à l'élément précédent.
         cx.on_next_frame(window, move |this, window, cx| {
@@ -183,7 +226,7 @@ impl LiteApp {
                 s.set_selected_range(0..end, cx);
                 s.focus(window, cx);
             });
-            this.rename = Some(Rename { target, state, _subscription: subscription });
+            this.rename = Some(Rename { target, in_tab, state, _subscription: subscription });
             cx.notify();
         });
     }
@@ -192,18 +235,35 @@ impl LiteApp {
     fn finish_rename(&mut self, keep: bool, cx: &mut Context<Self>) {
         let Some(rename) = self.rename.take() else { return };
         let name = rename.state.read(cx).value().trim().to_owned();
-        let (book, current) = match rename.target {
+        let current = match rename.target {
             Target::Workspace => return,
-            Target::Root(book) => (book, &mut self.books[book].collection.name),
-            Target::Node(key) => (key.book, &mut self.books[key.book].collection.nodes[key.node].name),
+            Target::Root(book) => &mut self.books[book].collection.name,
+            Target::Node(key) => &mut self.books[key.book].collection.nodes[key.node].name,
         };
         if keep && !name.is_empty() && *current != name {
             *current = name;
-            self.touch_book(book, cx);
+            self.touch_target(rename.target, cx);
             self.rebuild_rows();
             self.show_row(rename.target);
         }
         cx.notify();
+    }
+
+    /// Abandonne le renommage en cours dans l'onglet d'une requête qui se ferme.
+    pub fn drop_rename(&mut self, key: Key) {
+        self.rename.take_if(|r| r.in_tab && r.target == Target::Node(key));
+    }
+
+    /// Champ du nom en cours de modification, à la place de celui de l'arbre ou de l'onglet.
+    pub fn name_input(&self, target: Target, in_tab: bool, cx: &mut Context<Self>) -> Option<Div> {
+        let rename = self.rename.as_ref().filter(|r| r.target == target && r.in_tab == in_tab)?;
+        let input = div().flex_1().min_w_0().child(Input::new(&rename.state).xsmall());
+        Some(input.capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            if event.keystroke.key == "escape" {
+                cx.stop_propagation();
+                this.finish_rename(false, cx);
+            }
+        })))
     }
 
     fn delete(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
@@ -292,9 +352,10 @@ impl LiteApp {
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + Clone + use<> {
         let view = cx.entity();
         let root = match target {
-            Target::Root(book) => Some((book, self.sort(book), self.books[book].document.is_some())),
+            Target::Root(book) => Some(self.books[book].document.is_some()),
             _ => None,
         };
+        let sort = self.prefs.sort();
         let container = match target {
             Target::Workspace => false,
             Target::Root(_) => true,
@@ -308,9 +369,10 @@ impl LiteApp {
                     .on_click(move |_, window, cx| view.update(cx, |this, cx| action(this, target, window, cx)))
             };
             if target == Target::Workspace {
-                return menu.item(item("Nouvelle collection", Self::new_collection)).item(item("Ouvrir un fichier…", Self::open_menu));
+                menu = menu.item(item("Nouvelle collection", Self::new_collection)).item(item("Ouvrir un fichier…", Self::open_menu));
+                return sort_items(menu.separator().label("Trier par"), sort, &view);
             }
-            if matches!(root, Some((.., false))) {
+            if root == Some(false) {
                 return menu.item(item("Réessayer", Self::reload)).item(item("Retirer de la liste…", Self::remove_book));
             }
             if container {
@@ -323,12 +385,11 @@ impl LiteApp {
             if request {
                 menu = menu.item(item("Dupliquer", Self::duplicate));
             }
-            if let Some((book, sort, _)) = root {
+            if root.is_some() {
                 menu = menu
                     .item(item("Environnements…", Self::manage_envs))
                     .item(item("Renommer", Self::start_rename))
                     .item(item("Afficher le fichier", Self::reveal));
-                menu = sort_items(menu.separator().label("Trier par"), book, sort, &view);
                 return menu.separator().item(item("Retirer…", Self::remove_book).danger());
             }
             menu.item(item("Renommer", Self::start_rename)).separator().item(item("Supprimer…", Self::delete).danger())
@@ -415,6 +476,7 @@ impl LiteApp {
     fn row(&self, row: usize, cx: &mut Context<Self>) -> AnyElement {
         let (target, depth) = self.rows[row];
         let menu = self.row_menu(target, cx);
+        let rename = self.name_input(target, false, cx);
         let theme = cx.theme();
         let icons = |icons: &[IconName]| {
             let icons = icons.iter().map(|icon| Icon::new(icon.clone()).size(px(14.)));
@@ -432,7 +494,9 @@ impl LiteApp {
                     failure = book.error.clone();
                 }
                 let open = !self.prefs.collapsed(&book.path);
-                (icons(&[chevron(open), icon]), book.name(), Some(self.count(index, &book.collection.roots)))
+                let tag = icons(&[chevron(open), icon])
+                    .when(book.document.is_some(), |el| el.child(look::collection_dot(self.book_color(index, cx))));
+                (tag, book.name(), Some(self.count(index, &book.collection.roots)))
             }
             Target::Node(key) => {
                 let node = self.node(key);
@@ -474,16 +538,8 @@ impl LiteApp {
                 false => el.hover(move |s| s.bg(hover)),
             })
             .child(tag);
-        if let Some(rename) = self.rename.as_ref().filter(|r| r.target == target) {
-            let input = div().flex_1().min_w_0().child(Input::new(&rename.state).xsmall());
-            let line = line
-                .child(input.capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                    if event.keystroke.key == "escape" {
-                        cx.stop_propagation();
-                        this.finish_rename(false, cx);
-                    }
-                })));
-            return spaced(line);
+        if let Some(input) = rename {
+            return spaced(line.child(input));
         }
         let line = line.cursor_pointer()
             .child(div().flex_1().min_w_0().truncate().when(bold, |el| el.font_weight(FontWeight::BOLD))
@@ -525,8 +581,6 @@ impl LiteApp {
             _ => (format!("Collection « {} »", self.books[self.current].name()), "de la collection"),
         };
         let muted = cx.theme().muted_foreground;
-        let (view, book) = (cx.entity(), self.current);
-        let sort = self.sort(book);
         let pane = theme::panel(cx)
             .flex()
             .flex_col()
@@ -543,14 +597,6 @@ impl LiteApp {
                             .on_click(cx.listener(|this, _, window, cx| this.close_config(window, cx))),
                     ),
             )
-            .when(matches!(target, Target::Root(_)), |el| {
-                el.child(
-                    h_flex().flex_none().gap_2().child(div().text_sm().text_color(muted).child("Trier par")).child(
-                        Button::new("sort").small().label(sort.label()).dropdown_caret(true)
-                            .dropdown_menu(move |menu, _, _| sort_items(menu, book, sort, &view)),
-                    ),
-                )
-            })
             .child(div().text_sm().text_color(muted).child(format!(
                 "Authentification {scope}, utilisée par les requêtes qui n'ont pas la leur :"
             )))
@@ -577,13 +623,13 @@ fn lost_settings(folder: &Node) -> String {
     if lost.is_empty() { String::new() } else { format!(" Ses réglages seront perdus : {}.", lost.join(", ")) }
 }
 
-fn sort_items(mut menu: PopupMenu, book: usize, current: Sort, view: &Entity<LiteApp>) -> PopupMenu {
+fn sort_items(mut menu: PopupMenu, current: Sort, view: &Entity<LiteApp>) -> PopupMenu {
     for (sort, _, label) in Sort::ALL {
         let view = view.clone();
         menu = menu.item(
             PopupMenuItem::new(label)
                 .checked(sort == current)
-                .on_click(move |_, _, cx| view.update(cx, |this, cx| this.set_sort(book, sort, cx))),
+                .on_click(move |_, _, cx| view.update(cx, |this, cx| this.set_sort(sort, cx))),
         );
     }
     menu

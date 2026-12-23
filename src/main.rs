@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Interface GPUI. Usage : `insomnia-lite [export.yaml]`.
+mod drafts;
 mod environments;
 mod input;
 mod look;
@@ -52,7 +53,7 @@ use sidebar::Rename;
 use table::{Edited, Table};
 use workspace::Book;
 
-actions!(insomnia_lite, [Send, Open, Save, CloseTab, EditPreferences]);
+actions!(insomnia_lite, [Send, Open, Save, NewDraft, CloseTab, EditPreferences]);
 
 const METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 /// Onglets de la requête, dans l'ordre d'affichage. Les numéros sont aussi ceux de `fields`, sauf `AUTH_TAB`.
@@ -182,6 +183,8 @@ struct LiteApp {
     asking: bool,
     /// Requêtes ouvertes, dans l'ordre des onglets.
     opened: Vec<Key>,
+    /// Requêtes ouvertes qui ne sont dans aucun fichier.
+    drafts: HashSet<Key>,
     /// Requête affichée, dans la collection `current`.
     selected: Option<usize>,
     /// Requête à réafficher en quittant les réglages d'une autre collection.
@@ -350,7 +353,7 @@ impl LiteApp {
                 {
                     r.method = method.to_string();
                 }
-                this.touch(cx);
+                this.touch_request(cx);
             }),
             cx.subscribe_in(&env_select, window, |this, select, _: &SelectEvent<Vec<SharedString>>, window, cx| {
                 let Some(index) = select.read(cx).selected_index(cx) else { return };
@@ -376,11 +379,14 @@ impl LiteApp {
                         let pairs = from_lines(&state.read(cx).value());
                         this.edit_pairs(i, pairs, cx);
                     }
-                    this.touch(cx);
                     if i == ENV_TAB {
+                        this.touch(cx);
                         this.refresh_scope(cx);
-                    } else if TEMPLATED.contains(&i) {
-                        this.fields[i].highlight(&this.scope.borrow(), cx);
+                    } else {
+                        this.touch_request(cx);
+                        if TEMPLATED.contains(&i) {
+                            this.fields[i].highlight(&this.scope.borrow(), cx);
+                        }
                     }
                     // Les indicateurs des onglets suivent la saisie.
                     cx.notify();
@@ -410,6 +416,7 @@ impl LiteApp {
             window: window.window_handle(),
             asking: false,
             opened: vec![],
+            drafts: HashSet::new(),
             selected: None,
             back: None,
             edited_env: 0,
@@ -484,8 +491,22 @@ impl LiteApp {
     /// Fait défiler les requêtes ouvertes jusqu'à celle affichée.
     fn show_opened_tab(&self) {
         if let Some(position) = self.opened.iter().position(|key| Some(*key) == self.key()) {
-            self.opened_scroll.scroll_to_item(position);
+            // Chaque groupe commence par le nom de sa collection, qui compte dans la liste.
+            let titles = self.opened[..=position].chunk_by(|a, b| a.book == b.book).count();
+            self.opened_scroll.scroll_to_item(position + titles);
         }
+    }
+
+    /// Réunit les onglets d'une même collection, dans l'ordre où les collections ont été ouvertes.
+    fn group_opened(&mut self) {
+        let books: Vec<usize> = self.opened.iter().map(|key| key.book).collect();
+        self.opened.sort_by_key(|key| books.iter().position(|book| *book == key.book));
+    }
+
+    /// Teinte d'une collection ; neutre pour les brouillons créés sans collection.
+    fn book_color(&self, book: usize, cx: &App) -> Hsla {
+        let rank = self.shown.iter().position(|b| *b == book);
+        rank.map_or(cx.theme().muted_foreground, |rank| look::collection_color(rank, cx))
     }
 
     fn request(&self) -> Option<&Request> {
@@ -500,7 +521,7 @@ impl LiteApp {
         let Some(index) = self.selected else { return };
         if let Kind::Request(r) = &mut self.collection_mut().nodes[index].kind {
             change(r);
-            self.touch(cx);
+            self.touch_request(cx);
         }
     }
 
@@ -510,7 +531,7 @@ impl LiteApp {
             self.edit_request(cx, |r| r.params = pairs);
         } else if let Some(index) = self.selected {
             self.collection_mut().nodes[index].headers = pairs;
-            self.touch(cx);
+            self.touch_request(cx);
         }
     }
 
@@ -575,7 +596,7 @@ impl LiteApp {
         let Some(key) = self.key() else { return };
         let apply = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             edit::set_body_type(&mut this.books[key.book].collection.nodes[key.node], kind);
-            this.touch_book(key.book, cx);
+            this.touch_target(Target::Node(key), cx);
             if this.key() == Some(key) {
                 this.load_body(window, cx);
                 this.load_pairs(HEADERS_TAB, window, cx);
@@ -645,13 +666,12 @@ impl LiteApp {
 
     /// Change l'authentification d'un élément et enregistre sa collection.
     fn set_auth(&mut self, target: Target, cx: &mut Context<Self>, change: impl FnOnce(&mut Value)) {
-        let (book, auth) = match target {
-            Target::Root(book) => (book, &mut self.books[book].collection.auth),
-            Target::Node(Key { book, node }) => (book, &mut self.books[book].collection.nodes[node].auth),
+        change(match target {
+            Target::Root(book) => &mut self.books[book].collection.auth,
+            Target::Node(Key { book, node }) => &mut self.books[book].collection.nodes[node].auth,
             Target::Workspace => return,
-        };
-        change(auth);
-        self.touch_book(book, cx);
+        });
+        self.touch_target(target, cx);
     }
 
     fn edit_auth(&mut self, key: &str, value: Value, cx: &mut Context<Self>) {
@@ -858,14 +878,35 @@ impl LiteApp {
         self.refresh_scope(cx);
     }
 
+    /// Ferme un onglet, après confirmation si une requête non enregistrée serait perdue.
     fn close_tab(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
+        // Une saisie invalide compte aussi comme du contenu : l'erreur n'a pas à être signalée ici.
+        if !self.is_draft(key) || (self.sync(cx).is_ok() && self.is_blank(key)) {
+            return self.drop_tab(key, window, cx);
+        }
+        if self.sending {
+            return;
+        }
+        let question = format!("Fermer « {} » sans l'enregistrer ?", self.node(key).name);
+        let detail = "Cette requête n'est dans aucune collection : elle sera perdue.";
+        self.ask(&question, detail, &["Fermer sans enregistrer", "Annuler"], window, cx, move |this, answer, window, cx| {
+            if answer == 0 {
+                this.drop_tab(key, window, cx);
+            }
+        });
+    }
+
+    fn drop_tab(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
         let Some(position) = self.opened.iter().position(|k| *k == key) else { return };
         // Pendant un envoi, la réponse a besoin de son onglet.
         if self.sending {
             return;
         }
         if self.key() == Some(key) {
-            let next = self.opened.get(position + 1).or_else(|| self.opened[..position].last()).copied();
+            // Le voisin de la même collection d'abord.
+            let neighbours = [self.opened.get(position + 1).copied(), self.opened[..position].last().copied()];
+            let mut neighbours = neighbours.into_iter().flatten();
+            let next = neighbours.clone().find(|k| k.book == key.book).or_else(|| neighbours.next());
             match next {
                 Some(next) => self.select(next, window, cx),
                 None if self.commit(cx) => self.clear_request(window, cx),
@@ -878,11 +919,20 @@ impl LiteApp {
         }
         self.opened.remove(position);
         self.sent.remove(&key);
+        self.drafts.remove(&key);
+        self.drop_rename(key);
         cx.notify();
     }
 
     fn select(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.leave_config(window, cx) || self.sending || self.key() == Some(key) || !self.commit(cx) {
+        if !self.leave_config(window, cx) {
+            return;
+        }
+        if self.key() == Some(key) {
+            self.show_in_tree(cx);
+            return;
+        }
+        if self.sending || !self.commit(cx) {
             return;
         }
         let node = &self.books[key.book].collection.nodes[key.node];
@@ -895,6 +945,7 @@ impl LiteApp {
         self.selected = Some(key.node);
         if !self.opened.contains(&key) {
             self.opened.push(key);
+            self.group_opened();
         }
         self.show_opened_tab();
         for (field, text) in self.fields[SCRIPTS_TAB..].iter_mut().zip(texts) {
@@ -918,6 +969,7 @@ impl LiteApp {
         self.response.update(cx, |s, cx| s.set_value(shown, window, cx));
         self.load_runs(key, window, cx);
         self.refresh_scope(cx);
+        self.show_in_tree(cx);
         cx.notify();
     }
 
@@ -1040,22 +1092,52 @@ impl LiteApp {
 
     /// Requêtes ouvertes, en onglets verticaux ou horizontaux.
     fn opened_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tabs: Vec<_> = self.opened.iter().map(|key| self.opened_tab(*key, cx).into_any_element()).collect();
+        let mut tabs = vec![];
+        for group in self.opened.chunk_by(|a, b| a.book == b.book) {
+            tabs.push(self.group_title(group[0].book, tabs.is_empty(), cx).into_any_element());
+            tabs.extend(group.iter().map(|key| self.opened_tab(*key, cx).into_any_element()));
+        }
         let pane = div().id("opened").flex().track_scroll(&self.opened_scroll).children(tabs);
+        let add = Button::new("new-draft").ghost().small().icon(IconName::Plus).disabled(self.sending)
+            .tooltip("Nouvelle requête, sans l'enregistrer (Ctrl+N)")
+            .on_click(cx.listener(|this, _, window, cx| this.new_draft(window, cx)));
         match self.prefs.tabs {
             TabLayout::Vertical => v_flex()
                 .size_full()
                 .p(theme::GAP)
-                .child(div().flex_none().p_2().text_sm().text_color(cx.theme().muted_foreground).child("Requêtes ouvertes"))
+                .child(
+                    h_flex().flex_none().justify_between().pl_2().py_1()
+                        .child(div().text_sm().text_color(cx.theme().muted_foreground).child("Requêtes ouvertes"))
+                        .child(add),
+                )
                 .child(pane.flex_col().gap_1().flex_1().min_h_0().w_full().overflow_y_scroll()),
             // La molette fait aussi défiler les onglets horizontaux.
             TabLayout::Horizontal => {
-                div().flex_none().w_full().p(theme::GAP).pb_0().child(pane.w_full().gap_1().overflow_x_scroll())
+                h_flex().flex_none().w_full().p(theme::GAP).pb_0().gap_1().child(pane.min_w_0().gap_1().overflow_x_scroll()).child(add.flex_none())
             }
         }
     }
 
+    /// Nom de la collection au-dessus de ses onglets, ou à leur gauche.
+    fn group_title(&self, book: usize, first: bool, cx: &App) -> Div {
+        let name = if book == 0 { "Sans collection".to_owned() } else { self.books[book].name() };
+        h_flex()
+            .flex_none()
+            .gap_2()
+            .px_2()
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .map(|el| match self.prefs.tabs {
+                TabLayout::Vertical => el.w_full().h(px(24.)).when(!first, |el| el.mt_2()),
+                TabLayout::Horizontal => el.h(px(34.)).max_w(px(180.)).when(!first, |el| el.ml_2()),
+            })
+            .child(look::collection_dot(self.book_color(book, cx)))
+            .child(div().min_w_0().truncate().child(name))
+    }
+
     fn opened_tab(&self, key: Key, cx: &mut Context<Self>) -> impl IntoElement {
+        let rename = self.name_input(Target::Node(key), true, cx);
+        let draft = self.is_draft(key);
         let theme = cx.theme();
         let collection = &self.books[key.book].collection;
         let node = &collection.nodes[key.node];
@@ -1065,12 +1147,19 @@ impl LiteApp {
         };
         let selected = self.key() == Some(key) && self.config.is_none();
         let hover = theme.accent;
-        let mut path = vec![collection.name.as_str()];
-        path.extend(collection.ancestors(key.node).into_iter().map(|i| collection.nodes[i].name.as_str()));
-        path.push(&node.name);
-        let path = SharedString::from(path.join(" / "));
+        let path = match (draft, key.book) {
+            (true, 0) => "Requête non enregistrée".to_owned(),
+            (true, book) => format!("Requête non enregistrée, avec l'environnement de « {} »", self.books[book].name()),
+            _ => {
+                let mut path = vec![collection.name.as_str()];
+                path.extend(collection.ancestors(key.node).into_iter().map(|i| collection.nodes[i].name.as_str()));
+                path.push(&node.name);
+                path.join(" / ")
+            }
+        };
+        let path = SharedString::from(path);
         let group = SharedString::from(format!("opened-{}-{}", key.book, key.node));
-        h_flex()
+        let tab = h_flex()
             .id(group.clone())
             .group(group.clone())
             .flex_none()
@@ -1092,8 +1181,12 @@ impl LiteApp {
                 }),
                 false => el.text_color(theme.muted_foreground).hover(move |s| s.bg(hover)),
             })
-            .child(look::method_tag(method))
-            .child(div().flex_auto().min_w_0().truncate().child(node.name.clone()))
+            .child(look::method_tag(method));
+        if let Some(input) = rename {
+            // Assez large pour lire le nom, même dans un onglet horizontal étroit.
+            return tab.when(self.prefs.tabs == TabLayout::Horizontal, |el| el.w(px(260.))).child(input);
+        }
+        tab.child(div().flex_auto().min_w_0().truncate().when(draft, |el| el.italic()).child(node.name.clone()))
             .child(
                 div().when(!selected, |el| el.invisible().group_hover(group, |s| s.visible())).child(
                     Button::new("close").ghost().xsmall().icon(IconName::Close).disabled(self.sending).on_click(
@@ -1105,7 +1198,12 @@ impl LiteApp {
                 ),
             )
             .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
-            .on_click(cx.listener(move |this, _, window, cx| this.select(key, window, cx)))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| match event.click_count() {
+                // Le premier clic a déjà affiché la requête.
+                2 => this.rename_tab(key, window, cx),
+                1 => this.select(key, window, cx),
+                _ => {}
+            }))
             .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close_tab(key, window, cx)))
     }
 
@@ -1384,6 +1482,7 @@ impl LiteApp {
 
     /// Méthode, URL et envoi, en un seul champ.
     fn url_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let save = self.save_draft_button(cx);
         let theme = cx.theme();
         let none = self.selected.is_none();
         let focused = self.url.focus_handle(cx).is_focused(window);
@@ -1398,6 +1497,7 @@ impl LiteApp {
                 .child(div().flex_none().w(px(112.)).child(Select::new(&self.method).appearance(false).disabled(none)))
                 .child(div().flex_none().w(px(1.)).h_full().bg(theme.border))
                 .child(div().flex_1().min_w_0().child(input::view(&self.url, &self.scope).appearance(false).disabled(none)))
+                .children(save)
                 .child(
                     Button::new("send").primary().label("Envoyer").loading(self.sending).disabled(none)
                         .rounded(ButtonRounded::None)
@@ -1418,7 +1518,8 @@ impl LiteApp {
             (AUTH_TAB, Some(node), _) => self.auth_editor(Target::Node(Key { book: self.current, node }), cx),
             (HEADERS_TAB, Some(_), _) => self.headers_tab(cx),
             (SCRIPTS_TAB, Some(_), _) => self.scripts_tab(cx),
-            _ => div().flex_1().text_sm().child("Choisis une requête dans la liste de gauche."),
+            (ENV_TAB, Some(_), _) => div().flex_1().text_sm().child("Cette requête n'a pas d'environnement : aucune collection n'est ouverte."),
+            _ => div().flex_1().text_sm().child("Choisis une requête dans la liste de gauche, ou crées-en une avec Ctrl+N."),
         };
         let body_menu = self.request().filter(|_| self.tab == BODY_TAB).map(|request| self.body_menu(request, cx));
         div().size_full().p(theme::GAP).child(theme::panel(cx).flex().flex_col().size_full()
@@ -1566,7 +1667,11 @@ impl Render for LiteApp {
             .bg(theme::ground(cx))
             .text_color(cx.theme().foreground)
             .on_action(cx.listener(|this, _: &Send, window, cx| this.send(window, cx)))
-            .on_action(cx.listener(|this, _: &Save, window, cx| this.save_now(window, cx)))
+            .on_action(cx.listener(|this, _: &Save, window, cx| {
+                this.save_now(window, cx);
+                this.save_shown_draft(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NewDraft, window, cx| this.new_draft(window, cx)))
             .on_action(cx.listener(|this, _: &Open, window, cx| this.pick_files(window, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 if this.config.is_some() {
@@ -1594,6 +1699,7 @@ fn main() {
             KeyBinding::new("ctrl-enter", Send, None),
             KeyBinding::new("ctrl-o", Open, None),
             KeyBinding::new("ctrl-s", Save, None),
+            KeyBinding::new("ctrl-n", NewDraft, None),
             KeyBinding::new("ctrl-w", CloseTab, None),
             KeyBinding::new("ctrl-,", EditPreferences, None),
         ]);

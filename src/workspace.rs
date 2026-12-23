@@ -88,7 +88,7 @@ impl LiteApp {
         self.rebuild_rows();
         if let Some(path) = path {
             self.open_files(vec![path], window, cx);
-        } else if let Some(key) = self.shown.iter().find_map(|book| self.first_request(*book)) {
+        } else if let Some(key) = self.startup_request() {
             self.select(key, window, cx);
         } else if self.shown.is_empty() {
             self.message = Some("Crée une collection ou ouvre un export Insomnia v5 (.yaml) pour commencer.".into());
@@ -96,9 +96,18 @@ impl LiteApp {
     }
 
     fn first_request(&self, book: usize) -> Option<Key> {
-        let nodes = &self.books[book].collection.nodes;
-        let node = nodes.iter().position(|n| matches!(n.kind, Kind::Request(_)))?;
+        // Depuis les racines : ni les brouillons, ni les requêtes supprimées.
+        let collection = &self.books[book].collection;
+        let nodes = collection.roots.iter().flat_map(|root| collection.subtree(*root));
+        let node = nodes.filter(|i| matches!(collection.nodes[*i].kind, Kind::Request(_))).min()?;
         Some(Key { book, node })
+    }
+
+    /// Requête affichée au démarrage : de préférence dans une collection dépliée, car l'afficher déplie la sienne.
+    fn startup_request(&self) -> Option<Key> {
+        let books = self.sorted_books();
+        let (folded, open): (Vec<_>, Vec<_>) = books.into_iter().partition(|i| self.prefs.collapsed(&self.books[*i].path));
+        open.into_iter().chain(folded).find_map(|book| self.first_request(book))
     }
 
     fn add_book(&mut self, book: Book) -> usize {
@@ -221,6 +230,7 @@ impl LiteApp {
     fn leave_book(&mut self, book: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.opened.retain(|key| key.book != book);
         self.sent.retain(|key, _| key.book != book);
+        self.drafts.retain(|key| key.book != book);
         self.rename = None;
         if self.current == book {
             self.config = None;
@@ -231,9 +241,18 @@ impl LiteApp {
     /// Met une collection relue à la place de `old`. `None` pendant un envoi.
     fn replace_book(&mut self, old: usize, book: Book, window: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
         let position = self.shown.iter().position(|i| *i == old).filter(|_| !self.sending)?;
+        // Les brouillons ne viennent pas du fichier : ils passent dans la collection relue.
+        let drafts: Vec<_> = self.opened.iter().copied().filter(|key| key.book == old && self.is_draft(*key)).collect();
+        let drafts: Vec<_> = drafts.into_iter().map(|key| (self.node(key).clone(), self.sent.remove(&key))).collect();
         self.leave_book(old, window, cx);
         self.books[old].dirty = false;
         let new = self.push_book(book);
+        for (node, sent) in drafts {
+            let key = Key { book: new, node: self.books[new].collection.add_detached(node) };
+            self.drafts.insert(key);
+            self.opened.push(key);
+            self.sent.extend(sent.map(|sent| (key, sent)));
+        }
         self.shown[position] = new;
         self.rebuild_rows();
         Some(new)
@@ -288,8 +307,10 @@ impl LiteApp {
         let file = &self.books[book];
         let question = format!("Retirer « {} » ?", file.name());
         let lost = if file.dirty { "\n\nSes dernières modifications n'ont pas pu être enregistrées : elles seront perdues." } else { "" };
+        let drafts = self.drafts.iter().any(|key| key.book == book && !self.is_blank(*key));
+        let drafts = if drafts { "\n\nSes nouvelles requêtes non enregistrées seront perdues." } else { "" };
         let detail = format!(
-            "« Retirer de la liste » garde le fichier, qui peut être rouvert. « Supprimer le fichier » l'efface définitivement, avec l'historique de ses requêtes.\n\n{}{lost}",
+            "« Retirer de la liste » garde le fichier, qui peut être rouvert. « Supprimer le fichier » l'efface définitivement, avec l'historique de ses requêtes.\n\n{}{lost}{drafts}",
             file.shown_path()
         );
         let answers = match file.document {
@@ -318,6 +339,7 @@ impl LiteApp {
             this.save_workspace(cx);
             this.rebuild_rows();
             if this.current == 0
+                && this.selected.is_none()
                 && let Some(key) = this.opened.last().copied()
             {
                 this.select(key, window, cx);
@@ -329,6 +351,23 @@ impl LiteApp {
     /// Signale une modification de la collection affichée.
     pub fn touch(&mut self, cx: &mut Context<Self>) {
         self.touch_book(self.current, cx);
+    }
+
+    /// Signale une modification de la requête affichée.
+    pub fn touch_request(&mut self, cx: &mut Context<Self>) {
+        match self.key() {
+            Some(key) => self.touch_target(Target::Node(key), cx),
+            None => self.touch(cx),
+        }
+    }
+
+    /// Signale une modification d'un élément. Un brouillon n'est pas dans le fichier : il n'y a rien à enregistrer.
+    pub fn touch_target(&mut self, target: Target, cx: &mut Context<Self>) {
+        match target {
+            Target::Node(key) if self.is_draft(key) => cx.notify(),
+            Target::Root(book) | Target::Node(Key { book, .. }) => self.touch_book(book, cx),
+            Target::Workspace => {}
+        }
     }
 
     /// Signale une modification, enregistrée peu après.
@@ -414,9 +453,18 @@ impl LiteApp {
     /// Enregistre avant de quitter ; pose une question si quelque chose serait perdu.
     pub fn can_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.save_all(window, cx);
-        let lost = self.shown.iter().any(|i| self.books[*i].dirty);
+        let dirty = self.shown.iter().any(|i| self.books[*i].dirty);
+        let drafts = self.unsaved_drafts();
+        let lost = dirty || drafts > 0;
         if lost {
-            let detail = self.save_status().0;
+            let mut reasons = vec![];
+            if dirty {
+                reasons.push(self.save_status().0);
+            }
+            if drafts > 0 {
+                reasons.push(format!("Nouvelles requêtes non enregistrées, qui seront perdues : {drafts}."));
+            }
+            let detail = reasons.join("\n\n");
             self.ask("Quitter sans tout enregistrer ?", &detail, &["Quitter", "Annuler"], window, cx, |_, answer, window, _| {
                 if answer == 0 {
                     window.remove_window();
@@ -430,7 +478,10 @@ impl LiteApp {
     pub fn save_status(&self) -> (String, bool) {
         let mut dirty = self.shown.iter().map(|i| &self.books[*i]).filter(|b| b.dirty).peekable();
         if dirty.peek().is_none() {
-            return ("Tout est enregistré".into(), false);
+            return match self.unsaved_drafts() {
+                0 => ("Tout est enregistré".into(), false),
+                n => (format!("{n} requête(s) non enregistrée(s)"), false),
+            };
         }
         for book in dirty {
             if let Some(error) = &book.error {

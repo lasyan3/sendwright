@@ -560,14 +560,49 @@ fn tree_is_sorted_for_display() {
     let mut prefs = Preferences::default();
     prefs.set_used("file", "req_z", 20);
     prefs.set_used("file", "req_a", 10);
-    prefs.set_sort("file", Sort::Recent);
+    prefs.set_sort(Sort::Recent);
     let path = std::env::temp_dir().join(format!("insomnia-lite-sort-{}.json", std::process::id()));
     prefs.save(&path).unwrap();
     let prefs = Preferences::load(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
-    assert_eq!((prefs.sort("file"), prefs.sort("autre")), (Sort::Recent, Sort::Manual));
+    assert_eq!((prefs.sort(), Preferences::default().sort()), (Sort::Recent, Sort::Manual));
     let names = |sort| c.sorted(None, sort, &prefs.used("file")).into_iter().map(|i| c.nodes[i].name.as_str()).collect::<String>();
     assert_eq!([Sort::Manual, Sort::NameAsc, Sort::NameDesc, Sort::Recent].map(names), ["bFA", "AbF", "FbA", "FAb"]);
+}
+
+#[test]
+fn sort_of_a_collection_becomes_the_sort_of_the_workspace() {
+    use insomnia_lite::tree::Sort;
+    let path = std::env::temp_dir().join(format!("insomnia-lite-old-sort-{}.json", std::process::id()));
+    let old = json!({ "workspace": ["a", "b"], "collections": { "a": {}, "b": { "sort": "name-desc" } } });
+    std::fs::write(&path, old.to_string()).unwrap();
+    let mut prefs = Preferences::load(&path).unwrap();
+    assert_eq!(prefs.sort(), Sort::NameDesc);
+    // Un choix, même celui par défaut, remplace les anciens réglages.
+    prefs.set_sort(Sort::Manual);
+    prefs.save(&path).unwrap();
+    assert_eq!(Preferences::load(&path).unwrap().sort(), Sort::Manual);
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn draft_uses_its_collection_without_being_saved() {
+    use insomnia_lite::{model::{Kind, Node}, save::updated};
+    let source = "type: collection.insomnia.rest/5.0
+name: C
+collection:
+  - { name: a, method: GET, url: a, meta: { id: req_a } }
+environments: { name: Base, data: { host: 'http://127.0.0.1:1' } }
+";
+    let mut c = Collection::parse(source).unwrap();
+    let mut node = Node::new_request("Brouillon");
+    let Kind::Request(r) = &mut node.kind else { unreachable!() };
+    r.url = "{{ _.host }}/essai".into();
+    let draft = c.add_detached(node.clone());
+    assert_eq!(pipeline::run(&c, draft, 0, &Client::default()).url, "http://127.0.0.1:1/essai");
+    assert!(!updated(source, &c).unwrap().contains("Brouillon"));
+    c.append(node, None);
+    assert_eq!(updated(source, &c).unwrap().matches("Brouillon").count(), 1);
 }
 
 #[test]

@@ -60,15 +60,20 @@ impl Preferences {
         Ok(Self { tabs, response, env_table, source })
     }
 
-    /// Ordre d'affichage d'une collection, désignée par le chemin de son fichier.
-    pub fn sort(&self, collection: &str) -> Sort {
-        let saved = self.collection(collection)["sort"].as_str();
-        Sort::ALL.iter().find(|(_, id, _)| Some(*id) == saved).map_or(Sort::Manual, |(sort, ..)| *sort)
+    /// Ordre d'affichage de tout l'espace de travail.
+    pub fn sort(&self) -> Sort {
+        let find = |saved: &Value| Sort::ALL.iter().find(|(_, id, _)| saved == id).map(|(sort, ..)| *sort);
+        match self.source.get("sort") {
+            Some(saved) => find(saved),
+            // Fichier d'une version où chaque collection avait son tri : reprend le premier choisi.
+            None => self.workspace().iter().find_map(|path| find(&self.collection(path)["sort"])),
+        }
+        .unwrap_or_default()
     }
 
-    pub fn set_sort(&mut self, collection: &str, sort: Sort) {
+    pub fn set_sort(&mut self, sort: Sort) {
         let id = Sort::ALL.iter().find(|(s, ..)| *s == sort).map(|(_, id, _)| *id);
-        self.collection_mut(collection)["sort"] = json!(id);
+        self.source.insert("sort".into(), json!(id));
     }
 
     /// Date du dernier envoi de chaque requête d'une collection.

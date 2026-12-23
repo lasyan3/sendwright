@@ -25,6 +25,10 @@ pub fn date(at: u64) -> String {
 
 impl LiteApp {
     pub fn history(&self, key: Key) -> Option<History> {
+        // L'historique d'un brouillon resterait sur le disque sans requête à laquelle le rattacher.
+        if self.is_draft(key) {
+            return None;
+        }
         let book = &self.books[key.book];
         Some(History::new(&history_root()?, &book.path, &book.collection.nodes[key.node].id))
     }
@@ -91,7 +95,9 @@ impl LiteApp {
         }
         self.sending = true;
         self.reading = Task::ready(());
-        self.mark_used(key.node, cx);
+        if !self.is_draft(key) {
+            self.mark_used(key.node, cx);
+        }
         cx.notify();
         let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
         let (collection, env, client) = (self.collection().clone(), self.books[key.book].env, self.client.clone());
@@ -184,6 +190,9 @@ impl LiteApp {
             .collect();
         let empty = rows.is_empty();
         let note = match empty {
+            true if self.key().is_some_and(|key| self.is_draft(key)) => {
+                "L'historique commence une fois la requête enregistrée.".to_owned()
+            }
             true => "Aucun envoi pour l'instant.".to_owned(),
             false => format!("Clique sur un envoi pour revoir sa réponse. Les {} derniers sont conservés.", history::KEPT),
         };

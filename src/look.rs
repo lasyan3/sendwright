@@ -79,6 +79,19 @@ pub fn method_tag(method: &str) -> Div {
         .child(short_method(method))
 }
 
+/// Teinte d'une collection selon son rang, volontairement plus sourde que celles des méthodes.
+pub fn collection_color(rank: usize, cx: &App) -> Hsla {
+    const LIGHT: [u32; 6] = [0x4f8a83, 0xa8688a, 0x5f7fa6, 0x8a8650, 0x8c6f5a, 0x7d7896];
+    const DARK: [u32; 6] = [0x7fc0b8, 0xd79bbb, 0x93b3db, 0xc2bd7e, 0xc4a48c, 0xaeaacb];
+    let colors = if cx.theme().is_dark() { DARK } else { LIGHT };
+    rgb(colors[rank % colors.len()]).into()
+}
+
+/// Pastille d'une collection, dans l'arbre et au-dessus de ses onglets.
+pub fn collection_dot(color: Hsla) -> Div {
+    div().flex_none().size(px(8.)).rounded_full().bg(color)
+}
+
 /// Dossier plein, de la couleur d'accent.
 pub fn folder_icon(cx: &App) -> Icon {
     Icon::empty().data(include_bytes!("../assets/icon/folder.svg")).size(px(15.)).text_color(cx.theme().primary)
