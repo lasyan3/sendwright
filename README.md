@@ -94,13 +94,13 @@ of a response are kept. Deleting a request, or the file of a collection, clears 
 
 ## Versions
 
-The version is set only in `Cargo.toml` (currently 0.1.0) and follows [semantic versioning](https://semver.org). It shows at the bottom of
+The version is set only in `Cargo.toml` (currently 0.2.0) and follows [semantic versioning](https://semver.org). It shows at the bottom of
 the preferences, in the properties of the executable and in the `User-Agent` header.
 
 Every commit on `master` and every pull request to it runs the tests and builds the Windows release on GitHub
 (`.github/workflows/windows.yml`). The executable and its license files can be downloaded from the run's page, under "Artifacts".
 
-To publish a version, set it in `Cargo.toml`, commit, then push the matching tag (`git tag v0.1.0`, `git push origin v0.1.0`):
+To publish a version, set it in `Cargo.toml`, commit, then push the matching tag (`git tag v0.2.0`, `git push origin v0.2.0`):
 the same workflow adds the zipped executable to a GitHub release.
 
 ## Code
