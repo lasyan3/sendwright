@@ -25,6 +25,7 @@ use gpui_kit::component::{
     radio::{Radio, RadioGroup},
     resizable::{h_resizable, resizable_panel, v_resizable},
     select::{Select, SelectEvent, SelectState},
+    spinner::Spinner,
     tab::{Tab, TabBar},
     tooltip::Tooltip,
     v_flex,
@@ -194,7 +195,8 @@ struct LiteApp {
     env_name: Entity<InputState>,
     tab: usize,
     response_tab: usize,
-    sending: bool,
+    /// Requêtes en cours d'envoi.
+    sending: HashSet<Key>,
     sent: HashMap<Key, Sent>,
     /// Historique de la requête affichée.
     runs: Vec<Entry>,
@@ -425,7 +427,7 @@ impl LiteApp {
             env_name,
             tab: PARAMS_TAB,
             response_tab: 0,
-            sending: false,
+            sending: HashSet::new(),
             sent: HashMap::new(),
             runs: vec![],
             reading: Task::ready(()),
@@ -886,9 +888,6 @@ impl LiteApp {
         if !self.is_draft(key) || (self.sync(cx).is_ok() && self.is_blank(key)) {
             return self.drop_tab(key, window, cx);
         }
-        if self.sending {
-            return;
-        }
         let question = format!("Fermer « {} » sans l'enregistrer ?", self.node(key).name);
         let detail = "Cette requête n'est dans aucune collection : elle sera perdue.";
         self.ask(&question, detail, &["Fermer sans enregistrer", "Annuler"], window, cx, move |this, answer, window, cx| {
@@ -900,10 +899,6 @@ impl LiteApp {
 
     fn drop_tab(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
         let Some(position) = self.opened.iter().position(|k| *k == key) else { return };
-        // Pendant un envoi, la réponse a besoin de son onglet.
-        if self.sending {
-            return;
-        }
         if self.key() == Some(key) {
             // Le voisin de la même collection d'abord.
             let neighbours = [self.opened.get(position + 1).copied(), self.opened[..position].last().copied()];
@@ -934,7 +929,7 @@ impl LiteApp {
             self.show_in_tree(cx);
             return;
         }
-        if self.sending || !self.commit(cx) {
+        if !self.commit(cx) {
             return;
         }
         let node = &self.books[key.book].collection.nodes[key.node];
@@ -1100,7 +1095,7 @@ impl LiteApp {
             tabs.extend(group.iter().map(|key| self.opened_tab(*key, cx).into_any_element()));
         }
         let pane = div().id("opened").flex().track_scroll(&self.opened_scroll).children(tabs);
-        let add = Button::new("new-draft").ghost().small().icon(IconName::Plus).disabled(self.sending)
+        let add = Button::new("new-draft").ghost().small().icon(IconName::Plus)
             .tooltip("Nouvelle requête, sans l'enregistrer (Ctrl+N)")
             .on_click(cx.listener(|this, _, window, cx| this.new_draft(window, cx)));
         match self.prefs.tabs {
@@ -1183,7 +1178,8 @@ impl LiteApp {
                 }),
                 false => el.text_color(theme.muted_foreground).hover(move |s| s.bg(hover)),
             })
-            .child(look::method_tag(method));
+            .child(look::method_tag(method))
+            .when(self.sending.contains(&key), |el| el.child(Spinner::new().xsmall()));
         if let Some(input) = rename {
             // Assez large pour lire le nom, même dans un onglet horizontal étroit.
             return tab.when(self.prefs.tabs == TabLayout::Horizontal, |el| el.w(px(260.))).child(input);
@@ -1191,7 +1187,7 @@ impl LiteApp {
         tab.child(div().flex_auto().min_w_0().truncate().when(draft, |el| el.italic()).child(node.name.clone()))
             .child(
                 div().when(!selected, |el| el.invisible().group_hover(group, |s| s.visible())).child(
-                    Button::new("close").ghost().xsmall().icon(IconName::Close).disabled(self.sending).on_click(
+                    Button::new("close").ghost().xsmall().icon(IconName::Close).on_click(
                         cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.close_tab(key, window, cx);
@@ -1501,7 +1497,7 @@ impl LiteApp {
                 .child(div().flex_1().min_w_0().child(input::view(&self.url, &self.scope).appearance(false).disabled(none)))
                 .children(save)
                 .child(
-                    Button::new("send").primary().label("Envoyer").loading(self.sending).disabled(none)
+                    Button::new("send").primary().label("Envoyer").loading(self.is_sending()).disabled(none)
                         .rounded(ButtonRounded::None)
                         .rounded_r(corner)
                         .h_full()
@@ -1544,7 +1540,7 @@ impl LiteApp {
         let sent = self.key().and_then(|key| self.sent.get(&key));
         let outcome = sent.map(|s| &s.outcome);
         let response = outcome.and_then(|o| o.response.as_ref());
-        let status = match (self.sending, response) {
+        let status = match (self.is_sending(), response) {
             (true, _) => div().child("Envoi…"),
             (_, Some(r)) => h_flex()
                 .gap_4()

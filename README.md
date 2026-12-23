@@ -32,6 +32,9 @@ Dans Insomnia : exporter la collection au format **Insomnia v5** (YAML).
 - **Requête non enregistrée** : `Ctrl+N`, ou le bouton « + » des onglets, ouvre une requête en italique, qui s'envoie sans être ajoutée au
   fichier. Elle utilise l'environnement, les en-têtes et l'authentification de la collection affichée. « Enregistrer dans » choisit sa collection et son dossier ;
   `Ctrl+S` la met à la racine de sa collection. Elle n'a pas d'historique, et une question est posée avant de la perdre.
+- Plusieurs requêtes peuvent être envoyées en même temps ; un indicateur tourne sur leur onglet. Fermer l'onglet n'interrompt pas l'envoi :
+  sa réponse va dans l'historique. Pendant un envoi, sa requête ne peut pas être supprimée, ni sa collection retirée ou rechargée,
+  et les environnements de celle-ci ne peuvent pas être ajoutés ou supprimés.
 - L'application suit le réglage clair ou sombre du système : thème Clarté en clair, Veilleuse en sombre.
 - Dans l'arbre, un dossier a un bandeau, un nom en gras et son nombre de requêtes.
 - Les variables sont en violet (en ambre en mode sombre), ou en rouge si elles sont introuvables. Le survol affiche leur valeur et leur provenance ;
@@ -78,7 +81,7 @@ d'une réponse sont conservés. Supprimer une requête, ou le fichier d'une coll
 ## Limites
 
 - Les requêtes et les dossiers ne peuvent pas être déplacés ; seules les requêtes peuvent être copiées.
-- Les environnements globaux ne sont pas lus. Un seul envoi à la fois.
+- Les environnements globaux ne sont pas lus. Un envoi en cours ne peut pas être annulé.
 - L'historique ne garde pas le corps ni les en-têtes envoyés.
 - Les balises `{% … %}` d'Insomnia (`response`, `uuid`, `now`…), OAuth, Digest, NTLM, AWS et les certificats clients
   ne sont pas pris en charge : l'envoi échoue avec un message, sauf les certificats clients, qui sont ignorés.

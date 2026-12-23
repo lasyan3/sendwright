@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use insomnia_lite::{
     history::{self, History},
-    model::{Kind, Vars},
+    model::Kind,
     pipeline,
 };
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -23,7 +23,20 @@ pub fn date(at: u64) -> String {
     date.map(|d| d.strftime("%d/%m/%Y %H:%M:%S").to_string()).unwrap_or_default()
 }
 
+/// Refus d'une action qui retirerait ce dont un envoi en cours a besoin.
+pub const BUSY: &str = "Un envoi est en cours : réessaie une fois la réponse reçue.";
+
 impl LiteApp {
+    /// Un envoi de cette collection est en cours. Il désigne ses environnements par leur rang.
+    pub fn is_busy(&self, book: usize) -> bool {
+        self.sending.iter().any(|key| key.book == book)
+    }
+
+    /// La requête affichée est en cours d'envoi.
+    pub fn is_sending(&self) -> bool {
+        self.key().is_some_and(|key| self.sending.contains(&key))
+    }
+
     pub fn history(&self, key: Key) -> Option<History> {
         // L'historique d'un brouillon resterait sur le disque sans requête à laquelle le rattacher.
         if self.is_draft(key) {
@@ -76,7 +89,7 @@ impl LiteApp {
         let Some((key, history)) = self.key().and_then(|key| Some((key, self.history(key)?))) else { return };
         let detail = "Les réponses conservées pour cette requête seront supprimées.";
         self.ask("Effacer l'historique ?", detail, &["Effacer", "Annuler"], window, cx, move |this, answer, _, cx| {
-            if answer == 0 && !this.sending {
+            if answer == 0 && !this.sending.contains(&key) {
                 if let Err(e) = history.clear() {
                     this.message = Some(format!("{e:#}").into());
                 }
@@ -89,11 +102,11 @@ impl LiteApp {
     }
 
     pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(key) = self.key().filter(|_| !self.sending && self.config.is_none()) else { return };
+        let Some(key) = self.key().filter(|key| !self.sending.contains(key) && self.config.is_none()) else { return };
         if !self.commit(cx) {
             return;
         }
-        self.sending = true;
+        self.sending.insert(key);
         self.reading = Task::ready(());
         if !self.is_draft(key) {
             self.mark_used(key.node, cx);
@@ -110,19 +123,18 @@ impl LiteApp {
                 _ => "",
             };
             let recorded = history.map_or(Ok(at), |h| h.record(at, method, &collection.env_label(env), &outcome));
-            let before: Vec<Vars> = collection.envs.into_iter().map(|e| e.data).collect();
-            (outcome, SharedString::from(shown), recorded, before)
+            (outcome, SharedString::from(shown), recorded, collection)
         });
         cx.spawn_in(window, async move |this, cx| {
             let (mut outcome, shown, recorded, before) = work.await;
             this.update_in(cx, |this, window, cx| {
-                // Un environnement modifié pendant l'envoi garde cette saisie.
-                match this.sync(cx) {
-                    Ok(()) => outcome.envs.retain(|(i, _)| this.books[key.book].collection.envs[*i].data == before[*i]),
-                    Err(_) => outcome.envs.clear(),
+                this.sending.remove(&key);
+                // Une saisie invalide dans la même collection serait perdue en rechargeant l'éditeur.
+                if this.sync(cx).is_err() && this.current == key.book {
+                    outcome.envs.clear();
                 }
                 let shown_env = this.collection().envs[this.edited_env].data.clone();
-                if outcome.apply(&mut this.books[key.book].collection) {
+                if outcome.apply(&mut this.books[key.book].collection, &before) {
                     this.touch_book(key.book, cx);
                     if this.collection().envs[this.edited_env].data != shown_env {
                         this.load_env(window, cx);
@@ -133,11 +145,18 @@ impl LiteApp {
                     this.message = Some(format!("Envoi absent de l'historique : {e:#}").into());
                     at
                 });
-                this.response_tab = if outcome.response.is_none() { 2 } else { 0 };
                 let size = outcome.response.as_ref().map_or(0, |r| r.body.len());
-                this.show_sent(key, Sent { at, outcome, shown, size }, window, cx);
-                this.runs = this.history(key).map(|h| h.entries()).unwrap_or_default();
-                this.sending = false;
+                let failed = outcome.response.is_none();
+                let sent = Sent { at, outcome, shown, size };
+                if this.key() == Some(key) {
+                    // La réponse remplace un ancien envoi encore en cours de lecture.
+                    this.reading = Task::ready(());
+                    this.response_tab = if failed { 2 } else { 0 };
+                    this.show_sent(key, sent, window, cx);
+                    this.runs = this.history(key).map(|h| h.entries()).unwrap_or_default();
+                } else if this.opened.contains(&key) {
+                    this.sent.insert(key, sent);
+                }
                 cx.notify();
             })
             .ok();
@@ -181,7 +200,7 @@ impl LiteApp {
                     .child(div().flex_none().w(px(150.)).truncate().text_color(muted).child(run.env.clone()))
                     .child(div().flex_1().min_w_0().truncate().child(detail))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if !this.sending {
+                        if !this.is_sending() {
                             this.show_run(at, window, cx);
                         }
                     }))

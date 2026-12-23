@@ -29,20 +29,38 @@ pub struct Outcome {
 
 impl Outcome {
     /// Conserve les variables écrites par les scripts pour les envois suivants. Vrai si l'une a changé.
-    pub fn apply(&mut self, collection: &mut Collection) -> bool {
+    /// `before` : la collection au départ de l'envoi. Une variable modifiée depuis, à la main ou par un autre envoi, est gardée.
+    pub fn apply(&mut self, collection: &mut Collection, before: &Collection) -> bool {
         let mut changed = false;
         for (i, vars) in self.envs.drain(..) {
-            changed |= collection.envs[i].data != vars;
-            collection.envs[i].data = vars;
+            changed |= merge(&mut collection.envs[i].data, &before.envs[i].data, vars);
         }
         for (i, vars) in self.folders.drain(..) {
-            if let Kind::Folder { vars: old } = &mut collection.nodes[i].kind {
-                changed |= *old != vars;
-                *old = vars;
+            if let (Kind::Folder { vars: current }, Kind::Folder { vars: before }) = (&mut collection.nodes[i].kind, &before.nodes[i].kind) {
+                changed |= merge(current, before, vars);
             }
         }
         changed
     }
+}
+
+/// Reporte dans `current` ce qui a changé entre `before` et `after`.
+fn merge(current: &mut Vars, before: &Vars, after: Vars) -> bool {
+    let mut changed = false;
+    for (name, value) in before {
+        if !after.contains_key(name) && current.get(name) == Some(value) {
+            current.shift_remove(name);
+            changed = true;
+        }
+    }
+    for (name, value) in after {
+        let old = before.get(&name);
+        if old != Some(&value) && current.get(&name) == old {
+            current.insert(name, value);
+            changed = true;
+        }
+    }
+    changed
 }
 
 struct Run<'a> {

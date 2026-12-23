@@ -1,5 +1,5 @@
 //! Espace de travail : collections ouvertes et enregistrement automatique.
-use crate::{Config, Key, LiteApp, Target};
+use crate::{Config, Key, LiteApp, Target, runs};
 use gpui_kit::*;
 use insomnia_lite::{
     history::History,
@@ -260,7 +260,7 @@ impl LiteApp {
         if self.current == book {
             return true;
         }
-        if self.sending || !self.commit(cx) {
+        if !self.commit(cx) {
             return false;
         }
         self.switch_to(book, window, cx);
@@ -287,9 +287,14 @@ impl LiteApp {
         }
     }
 
-    /// Met une collection relue à la place de `old`. `None` pendant un envoi.
+    /// Met une collection relue à la place de `old`. `None`, avec un message, pendant un de ses envois.
     fn replace_book(&mut self, old: usize, book: Book, window: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
-        let position = self.shown.iter().position(|i| *i == old).filter(|_| !self.sending)?;
+        if self.is_busy(old) {
+            self.message = Some(runs::BUSY.into());
+            cx.notify();
+            return None;
+        }
+        let position = self.shown.iter().position(|i| *i == old)?;
         // Les brouillons ne viennent pas du fichier : ils passent dans la collection relue.
         let drafts: Vec<_> = self.opened.iter().copied().filter(|key| key.book == old && self.is_draft(*key)).collect();
         let drafts: Vec<_> = drafts.into_iter().map(|key| (self.node(key).clone(), self.sent.remove(&key))).collect();
@@ -349,7 +354,9 @@ impl LiteApp {
 
     pub fn remove_book(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         let Target::Root(book) = target else { return };
-        if self.sending {
+        if self.is_busy(book) {
+            self.message = Some(runs::BUSY.into());
+            cx.notify();
             return;
         }
         self.save_all(window, cx);
@@ -367,7 +374,7 @@ impl LiteApp {
             None => &["Retirer de la liste", "Annuler"],
         };
         self.ask(&question, &detail, answers, window, cx, move |this, answer, window, cx| {
-            if answer == answers.len() - 1 || this.sending {
+            if answer == answers.len() - 1 || this.is_busy(book) {
                 return;
             }
             let path = this.books[book].path.clone();
@@ -479,7 +486,7 @@ impl LiteApp {
         self.ask(&question, detail, &["Remplacer", "Recharger", "Plus tard"], window, cx, move |this, answer, window, cx| {
             match answer {
                 0 => this.write(book, cx),
-                1 if !this.sending => this.reload(Target::Root(book), window, cx),
+                1 if !this.is_busy(book) => this.reload(Target::Root(book), window, cx),
                 _ => this.books[book].paused = true,
             }
             // D'autres collections ont pu attendre la réponse.

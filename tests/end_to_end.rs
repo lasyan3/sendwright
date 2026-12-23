@@ -74,8 +74,9 @@ fn scripted(pre: &str, after: &str) -> (Collection, Outcome) {
             "body": { "mimeType": "application/json", "text": "{\"v\":\"{{ _.v }}\"}" },
             "scripts": { "preRequest": pre, "afterResponse": after } }] });
     let mut c = Collection::parse(&doc.to_string()).unwrap();
+    let before = c.clone();
     let mut o = pipeline::run(&c, 0, 0, &Client::default());
-    o.apply(&mut c);
+    o.apply(&mut c, &before);
     (c, o)
 }
 
@@ -200,6 +201,22 @@ fn scripts_change_the_request_and_persist_variables() {
     assert_eq!(c.envs[0].data["cb"], "x");
     assert_eq!(c.envs[0].data["id"], "362020");
     assert!(!c.envs[0].data.contains_key("local"));
+}
+
+#[test]
+fn simultaneous_runs_keep_each_other_variables() {
+    let mut c = collection("environments: { data: { kept: 1, edited: 1, gone: 1 } }");
+    let before = c.clone();
+    let run = |vars: Value| Outcome { envs: vec![(0, vars.as_object().unwrap().clone())], ..Default::default() };
+    let mut first = run(json!({ "kept": 1, "edited": 1, "token": "a" }));
+    let mut second = run(json!({ "kept": 1, "edited": 2, "gone": 1, "other": "b" }));
+    let mut idle = run(json!({ "kept": 1, "edited": 1, "gone": 1 }));
+    // Saisie de l'utilisateur pendant les envois.
+    c.envs[0].data["edited"] = json!(3);
+    assert!(first.apply(&mut c, &before));
+    assert!(second.apply(&mut c, &before));
+    assert!(!idle.apply(&mut c, &before));
+    assert_eq!(Value::from(c.envs[0].data.clone()), json!({ "kept": 1, "edited": 3, "token": "a", "other": "b" }));
 }
 
 #[test]

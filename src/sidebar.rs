@@ -1,5 +1,5 @@
 //! Menu de gauche : arborescence, ses modifications et les réglages d'un dossier ou d'une collection.
-use crate::{Config, Key, LiteApp, Target, look, theme};
+use crate::{Config, Key, LiteApp, Target, look, runs, theme};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -151,8 +151,7 @@ impl LiteApp {
 
     fn add_request(&mut self, parent: Target, window: &mut Window, cx: &mut Context<Self>) {
         // La saisie en cours doit pouvoir être quittée pour afficher la nouvelle requête.
-        if !self.sending
-            && self.commit(cx)
+        if self.commit(cx)
             && let Some(key) = self.add(Node::new_request("Nouvelle requête"), parent, cx)
         {
             self.select(key, window, cx);
@@ -186,7 +185,7 @@ impl LiteApp {
 
     fn duplicate(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         let Target::Node(Key { book, node }) = target else { return };
-        if !self.sending && self.commit(cx) {
+        if self.commit(cx) {
             let copy = Key { book, node: self.books[book].collection.duplicate(node) };
             self.touch_book(book, cx);
             self.select(copy, window, cx);
@@ -269,7 +268,9 @@ impl LiteApp {
     fn delete(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         let Target::Node(key) = target else { return };
         let Key { book, node: index } = key;
-        if self.sending {
+        if self.is_sending_in(key) {
+            self.message = Some(runs::BUSY.into());
+            cx.notify();
             return;
         }
         let requests = self.count(book, &[index]);
@@ -288,7 +289,7 @@ impl LiteApp {
             false => detail,
         };
         self.ask(&question, &detail, answers, window, cx, move |this, answer, window, cx| {
-            if answer == answers.len() - 1 || this.sending || !this.commit(cx) {
+            if answer == answers.len() - 1 || this.is_sending_in(key) || !this.commit(cx) {
                 return;
             }
             if answer == 1 {
@@ -332,6 +333,12 @@ impl LiteApp {
 
     fn configure(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         self.show_config(Config::Auth(target), window, cx);
+    }
+
+    /// Une requête de ce nœud est en cours d'envoi : son historique serait recréé après la suppression.
+    fn is_sending_in(&self, key: Key) -> bool {
+        let nodes = self.books[key.book].collection.subtree(key.node);
+        nodes.into_iter().any(|node| self.sending.contains(&Key { node, ..key }))
     }
 
     /// Nombre de requêtes parmi ces nœuds et leur contenu.
@@ -420,7 +427,7 @@ impl LiteApp {
                     .h(px(28.))
                     .gap_1()
                     .child(div().flex_1().min_w_0().h_full().child(
-                        Select::new(&self.env_select).small().disabled(self.sending || none).placeholder("Environnement"),
+                        Select::new(&self.env_select).small().disabled(none).placeholder("Environnement"),
                     ))
                     .child(
                         Button::new("environments").ghost().small().icon(IconName::Settings2).disabled(none)

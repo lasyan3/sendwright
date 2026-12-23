@@ -29,7 +29,7 @@ impl LiteApp {
     }
 
     pub fn new_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sending || !self.commit(cx) {
+        if !self.commit(cx) {
             return;
         }
         let book = self.draft_book();
@@ -59,7 +59,7 @@ impl LiteApp {
 
     /// Ajoute un brouillon à une collection, où il devient une requête comme les autres.
     fn save_draft(&mut self, key: Key, book: usize, parent: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sending || !self.is_draft(key) || self.books[book].document.is_none() || !self.commit(cx) {
+        if self.sending.contains(&key) || !self.is_draft(key) || self.books[book].document.is_none() || !self.commit(cx) {
             return;
         }
         let node = self.node(key).clone();
@@ -121,7 +121,7 @@ impl LiteApp {
         let key = self.key().filter(|key| self.is_draft(*key))?;
         let view = cx.entity();
         let button = Button::new("save-draft").ghost().label("Enregistrer dans").dropdown_caret(true);
-        Some(button.rounded(ButtonRounded::None).h_full().disabled(self.sending).dropdown_menu(move |mut menu, _, cx| {
+        Some(button.rounded(ButtonRounded::None).h_full().disabled(self.is_sending()).dropdown_menu(move |mut menu, _, cx| {
             let this = view.read(cx);
             let places: Vec<_> = this.places().into_iter().map(|place| (this.books[place.0].name(), place)).collect();
             if places.is_empty() {
