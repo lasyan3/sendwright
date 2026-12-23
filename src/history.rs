@@ -147,6 +147,17 @@ impl History {
         Ok((entry, outcome))
     }
 
+    /// Hands the runs over to a request that has none.
+    pub fn move_to(&self, other: &History) -> Result<()> {
+        if self.folder == other.folder || !self.folder.exists() {
+            return Ok(());
+        }
+        if let Some(parent) = other.folder.parent() {
+            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+        }
+        fs::rename(&self.folder, &other.folder).context("moving the history")
+    }
+
     pub fn clear(&self) -> Result<()> {
         remove_folder(&self.folder)
     }

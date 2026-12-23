@@ -44,6 +44,7 @@ fn blank(name: &str, kind: Kind, prefix: &str) -> Node {
         sort_key: 0.0,
         source: None,
         template: None,
+        imported: None,
         moved: false,
         children: vec![],
         headers: vec![],
@@ -138,6 +139,18 @@ impl Collection {
         let node = &mut self.nodes[index];
         (node.parent, node.sort_key, node.moved) = (parent, sort_key, true);
         true
+    }
+
+    /// Adds a request of another collection. `item`: its item in the file of that collection, for the fields unknown to the application.
+    pub fn import(&mut self, node: &Node, item: Option<Value>, place: Place) -> usize {
+        let mut node = Node { source: None, template: None, imported: item, moved: false, children: vec![], ..node.clone() };
+        // The identifier is kept, unless the same request is already here.
+        if self.roots.iter().flat_map(|root| self.subtree(*root)).any(|i| self.nodes[i].id == node.id) {
+            node.id = new_id("req");
+        }
+        let index = self.append(node, None);
+        self.move_to(index, place);
+        index
     }
 
     /// Copies a request right after the original.
@@ -239,6 +252,7 @@ impl Collection {
                 let written = saved.children(theirs).iter().copied().find(|i| saved.nodes[*i].position == position);
                 let node = &mut self.nodes[index];
                 (node.position, node.source, node.template, node.moved) = (position, written, None, false);
+                node.imported = None;
                 stack.push((Some(index), written));
             }
         }

@@ -40,6 +40,13 @@ impl Document {
         std::fs::read(&self.path).map_or(true, |bytes| bytes != self.source.as_bytes())
     }
 
+    /// Item of a node in the file, as of the last load or save; that of the original for a copy not saved yet.
+    pub fn item(&self, node: &Node) -> Result<Option<Value>> {
+        let Some(index) = node.source.or(node.template) else { return Ok(node.imported.clone()) };
+        let doc: Value = serde_yaml_ng::from_str(&self.source)?;
+        Ok(Some(locate(&doc, &Collection::parse(&self.source)?, index).clone()))
+    }
+
     pub fn save(&mut self, collection: &mut Collection) -> Result<()> {
         let text = updated(&self.source, collection)?;
         let saved = Collection::parse(&text)?;
@@ -205,9 +212,10 @@ impl Writer<'_> {
     }
 
     fn create(&self, node: &Node) -> Result<Value> {
-        let (mut item, before) = match node.template {
-            Some(template) => (self.templates[&template].clone(), self.original.nodes[template].clone()),
-            None => {
+        let (mut item, before) = match (node.template, &node.imported) {
+            (_, Some(item)) => (item.clone(), Collection::node_of(item)),
+            (Some(template), _) => (self.templates[&template].clone(), self.original.nodes[template].clone()),
+            (None, None) => {
                 let (item, kind) = match &node.kind {
                     Kind::Folder { .. } => (json!({ "name": "", "children": [] }), Kind::Folder { vars: Vars::new() }),
                     _ => (json!({ "url": "", "name": "", "method": "" }), Kind::Request(Default::default())),

@@ -69,6 +69,8 @@ pub struct Node {
     pub source: Option<usize>,
     /// For a copy not saved yet: `source` of the original.
     pub template: Option<usize>,
+    /// For a request coming from another collection and not saved yet: its item in that file.
+    pub imported: Option<Value>,
     /// Has moved in the tree since the last save.
     pub moved: bool,
     pub children: Vec<usize>,
@@ -242,6 +244,7 @@ impl Collection {
             sort_key: sort_key(v),
             source: Some(index),
             template: None,
+            imported: None,
             moved: false,
             children: vec![],
             headers: pairs(v, "headers"),
@@ -252,6 +255,13 @@ impl Collection {
         let children = self.add_children(list(v, "children"), Some(index));
         self.nodes[index].children = children;
         index
+    }
+
+    /// Reads a single item of a file.
+    pub(crate) fn node_of(item: &Value) -> Node {
+        let mut c = Collection::default();
+        c.add(item, 0, None);
+        c.nodes.swap_remove(0)
     }
 
     /// Displayed name of an environment.

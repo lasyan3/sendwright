@@ -495,7 +495,7 @@ impl LiteApp {
         });
     }
 
-    fn write(&mut self, book: usize, cx: &mut Context<Self>) {
+    pub fn write(&mut self, book: usize, cx: &mut Context<Self>) {
         // An invalid input in the shown collection still has to be saved.
         let invalid = self.invalid.is_some() && book == self.current;
         let Book { collection, document: Some(document), dirty, error, .. } = &mut self.books[book] else { return };

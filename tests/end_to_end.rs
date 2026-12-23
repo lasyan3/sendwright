@@ -750,6 +750,56 @@ collection:
 }
 
 #[test]
+fn requests_change_collection() {
+    use sendwright::{save::Document, tree::Place};
+    let folder = std::env::temp_dir().join(format!("sendwright-change-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let open = |name: &str, items: &str| {
+        let path = folder.join(name);
+        std::fs::write(&path, format!("type: collection.insomnia.rest/5.0\nname: {name}\ncollection:\n{items}")).unwrap();
+        Document::open(&path).unwrap()
+    };
+    let (mut from, mut a) = open("a", "
+  - { name: ws, url: 'ws://h', custom: 1, meta: { id: ws-req_1, sortKey: 1 } }
+  - { name: r, method: GET, url: u, custom: 2, settings: { encodeUrl: false }, meta: { id: req_r, sortKey: 2, created: 5 } }
+");
+    let (mut to, mut b) = open("b", "
+  - { name: F, meta: { id: fld_f }, children: [{ name: x, method: GET, url: x, meta: { id: req_x, sortKey: 1 } }] }
+  - { name: same, method: GET, url: x, meta: { id: ws-req_1, sortKey: 9 } }
+");
+    let r = find(&a, "r");
+    a.nodes[r].name = "renamed".into();
+    let copy = a.duplicate(r);
+    let place = Place::Before(find(&b, "x"));
+    let mut ws = 0;
+    for node in [r, copy, 0] {
+        let item = from.item(&a.nodes[node]).unwrap();
+        ws = b.import(&a.nodes[node], item, place);
+        a.remove(node);
+    }
+    to.save(&mut b).unwrap();
+    from.save(&mut a).unwrap();
+    // A later save starts from the file already written.
+    assert!(b.move_to(ws, Place::Inside(None)));
+    to.save(&mut b).unwrap();
+
+    let read = |name: &str| serde_yaml_ng::from_str::<Value>(&std::fs::read_to_string(folder.join(name)).unwrap()).unwrap();
+    let (a, b) = (read("a"), read("b"));
+    assert_eq!(a["collection"], json!([]));
+    let moved = &b["collection"][0]["children"];
+    let names: Vec<_> = moved.as_array().unwrap().iter().map(|i| i["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["renamed", "renamed (copy)", "x"]);
+    for i in [0, 1] {
+        assert_eq!((&moved[i]["custom"], &moved[i]["settings"]["encodeUrl"]), (&json!(2), &json!(false)));
+    }
+    assert_eq!(moved[0]["meta"]["id"], "req_r");
+    let ws = b["collection"].as_array().unwrap().iter().find(|i| i["name"] == "ws").unwrap();
+    assert_eq!((&ws["custom"], &ws["url"]), (&json!(1), &json!("ws://h")));
+    assert_ne!(ws["meta"]["id"], "ws-req_1");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
 fn environments_are_managed_and_saved() {
     use sendwright::save::Document;
     let read = |path: &std::path::Path| serde_yaml_ng::from_str::<Value>(&std::fs::read_to_string(path).unwrap()).unwrap();
@@ -794,6 +844,18 @@ environments:
     assert_eq!(json!(summary), json!([["A (copy)", "red", { "v": "copied" }], ["B2", "blue", { "v": "b" }], ["New", null, { "n": 1 }]]));
     assert_eq!(envs[1]["meta"]["id"], "env_b");
     assert!(envs[0]["meta"]["id"] != "env_a" && envs[0]["meta"]["id"] == json!(c.envs[1].id));
+}
+
+#[test]
+fn history_follows_a_moved_request() {
+    use sendwright::history::History;
+    let root = std::env::temp_dir().join(format!("sendwright-history-move-{}", std::process::id()));
+    let (old, new) = (History::new(&root, "a", "req"), History::new(&root, "b", "req"));
+    old.move_to(&new).unwrap();
+    old.record(7, "GET", "Base", &Outcome::default()).unwrap();
+    old.move_to(&new).unwrap();
+    assert_eq!((old.entries().len(), new.entries()[0].at), (0, 7));
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]

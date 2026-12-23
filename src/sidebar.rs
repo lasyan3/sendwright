@@ -33,12 +33,17 @@ pub struct Rename {
 /// Height of a tree row, spacing included.
 const ROW: f32 = 30.;
 
-/// Name that follows the mouse while a request is dragged.
-struct DragLabel(SharedString);
+/// Name that follows the mouse while a request is dragged. It stays below the pointer, so as not to hide the new place.
+struct DragLabel {
+    name: SharedString,
+    /// Position of the pointer in the dragged row.
+    grip: Point<Pixels>,
+}
 
 impl Render for DragLabel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        theme::panel(cx).px_2().py_1().text_sm().text_color(cx.theme().foreground).child(self.0.clone())
+        let label = theme::panel(cx).px_2().py_1().text_sm().text_color(cx.theme().foreground).child(self.name.clone());
+        div().pl(self.grip.x + px(14.)).pt(self.grip.y + px(18.)).child(label)
     }
 }
 
@@ -277,30 +282,31 @@ impl LiteApp {
         })))
     }
 
-    /// Where a request dragged to this height of the tree would go. It stays in its collection.
+    /// Where a request dragged to this height of the tree would go. `None` if nothing would change.
     fn place_at(&self, dragged: Key, y: Pixels) -> Option<(usize, Place)> {
         let y = y / px(ROW);
         if y < 0. {
             return None;
         }
-        // When sorted, only the folder can be chosen: the order does not depend on the user.
-        let (manual, part) = (self.prefs.sort() == Sort::Manual, y.fract());
+        // When sorted, only the folder or collection is chosen: the sorting gives the position.
+        let (sorted, part) = (self.prefs.sort() != Sort::Manual, y.fract());
         let (book, place) = match self.rows.get(y as usize)?.0 {
             Target::Workspace => return None,
             Target::Root(book) => (book, Place::Inside(None)),
             Target::Node(key) if key == dragged => return None,
             Target::Node(key) => {
                 let place = match self.is_folder(key) {
-                    true if manual && part < 0.25 => Place::Before(key.node),
+                    true if !sorted && part < 0.25 => Place::Before(key.node),
                     true => Place::Inside(Some(key.node)),
-                    false if !manual => Place::Inside(self.node(key).parent),
+                    false if sorted => Place::Inside(self.node(key).parent),
                     false if part < 0.5 => Place::Before(key.node),
                     false => Place::After(key.node),
                 };
                 (key.book, place)
             }
         };
-        (book == dragged.book).then_some((book, place))
+        let same = sorted && book == dragged.book && place == Place::Inside(self.node(dragged).parent);
+        (!same && self.books[book].document.is_some()).then_some((book, place))
     }
 
     fn drag_to(&mut self, event: &DragMoveEvent<Key>, cx: &mut Context<Self>) {
@@ -314,26 +320,111 @@ impl LiteApp {
         }
     }
 
+    /// Highlight of the place where the dragged request would go: the folder that would receive it
+    /// with its content, or a gap between two rows.
+    fn drop_mark(&self, cx: &App) -> Option<Div> {
+        let (book, place) = self.drop.filter(|_| cx.has_active_drag())?;
+        let (target, after) = match place {
+            Place::Inside(None) => (Target::Root(book), false),
+            Place::Inside(Some(node)) | Place::Before(node) => (Target::Node(Key { book, node }), false),
+            Place::After(node) => (Target::Node(Key { book, node }), true),
+        };
+        let row = self.rows.iter().position(|(t, _)| *t == target)?;
+        let depth = self.rows[row].1;
+        let top = px(ROW) * (row + after as usize) as f32 + self.rows_scroll.0.borrow().base_handle.offset().y;
+        let (left, top, height, tint) = match place {
+            Place::Inside(_) => {
+                let content = self.rows[row + 1..].iter().take_while(|(_, d)| *d > depth).count();
+                (px(0.), top + px(1.), px(ROW) * (content + 1) as f32 - px(2.), 0.12)
+            }
+            _ => (indent(depth), top - px(7.), px(14.), 0.3),
+        };
+        let color = cx.theme().primary;
+        let mark = div().absolute().left(left).right(px(12.)).top(top).h(height).rounded(px(6.));
+        Some(mark.border_2().border_color(color).bg(color.opacity(tint)))
+    }
+
     /// Moves the dragged request to the place shown in the tree.
-    fn finish_drag(&mut self, dragged: Key, cx: &mut Context<Self>) {
+    fn finish_drag(&mut self, dragged: Key, window: &mut Window, cx: &mut Context<Self>) {
         let Some((book, place)) = self.drop.take() else { return };
         cx.notify();
-        let sorted = self.prefs.sort() != Sort::Manual;
-        // When sorted, a move within the same folder would change the file without showing.
-        if sorted && place == Place::Inside(self.node(dragged).parent) {
-            return;
-        }
-        if !self.books[book].collection.move_to(dragged.node, place) {
-            return;
-        }
-        match self.node(dragged).parent {
+        let key = if book == dragged.book {
+            if !self.books[book].collection.move_to(dragged.node, place) {
+                return;
+            }
+            self.touch_book(book, cx);
+            dragged
+        } else {
+            let Some(key) = self.change_book(dragged, book, place, cx) else { return };
+            key
+        };
+        match self.node(key).parent {
             Some(node) => _ = self.expanded.insert(Key { book, node }),
             None => self.set_collapsed(book, false, cx),
         }
-        self.touch_book(book, cx);
         self.rebuild_rows();
+        if key != dragged && self.key() == Some(dragged) {
+            self.select(key, window, cx);
+        }
+        if let Some(row) = self.rows.iter().position(|(t, _)| *t == Target::Node(key)) {
+            self.rows_scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
         // The variables of the folders above are no longer the same.
         self.refresh_scope(cx);
+    }
+
+    /// Moves a request to another collection, with its tab, last response and history. `None`, with a message, if it stays.
+    fn change_book(&mut self, old: Key, book: usize, place: Place, cx: &mut Context<Self>) -> Option<Key> {
+        if self.sending.contains(&old) {
+            self.message = Some(runs::BUSY.into());
+            return None;
+        }
+        // Both files are written from the current input.
+        if !self.commit(cx) {
+            return None;
+        }
+        let item = self.books[old.book].document.as_ref()?.item(self.node(old));
+        let changed = self.books[book].document.as_ref()?.changed_on_disk();
+        let item = match item {
+            Ok(item) if !changed => item,
+            other => {
+                let reason = other.err().map_or("the file of the other collection was changed by another program".into(), |e| format!("{e:#}"));
+                self.message = Some(format!("Request not moved: {reason}.").into());
+                return None;
+            }
+        };
+        let node = self.node(old).clone();
+        let new = Key { book, node: self.books[book].collection.import(&node, item, place) };
+        // It leaves its file only once written in the other one: a failure cannot lose it.
+        self.write(book, cx);
+        if let Some(error) = self.books[book].error.clone() {
+            self.books[book].collection.remove(new.node);
+            self.message = Some(format!("Request not moved: {error}").into());
+            return None;
+        }
+        if let Some((from, to)) = self.history(old).zip(self.history(new))
+            && let Err(e) = from.move_to(&to)
+        {
+            self.message = Some(format!("{e:#}").into());
+        }
+        let used = self.prefs.used(&self.books[old.book].path).get(&node.id).copied();
+        if let Some(at) = used {
+            let id = self.node(new).id.clone();
+            self.prefs.set_used(&self.books[book].path, &id, at);
+            if self.prefs_readable {
+                self.save_prefs(cx);
+            }
+        }
+        self.books[old.book].collection.remove(old.node);
+        self.touch_book(old.book, cx);
+        for opened in self.opened.iter_mut().chain(&mut self.back).filter(|k| **k == old) {
+            *opened = new;
+        }
+        self.group_opened();
+        if let Some(sent) = self.sent.remove(&old) {
+            self.sent.insert(new, sent);
+        }
+        Some(new)
     }
 
     fn delete(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
@@ -501,11 +592,13 @@ impl LiteApp {
             )
             .child(
                 div()
+                    .relative()
+                    .overflow_hidden()
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .on_drag_move(cx.listener(|this, event: &DragMoveEvent<Key>, _, cx| this.drag_to(event, cx)))
-                    .on_drop(cx.listener(|this, dragged: &Key, _, cx| this.finish_drag(*dragged, cx)))
+                    .on_drop(cx.listener(|this, dragged: &Key, window, cx| this.finish_drag(*dragged, window, cx)))
                     .child(
                         uniform_list(
                             "requests",
@@ -517,6 +610,7 @@ impl LiteApp {
                         .track_scroll(&self.rows_scroll)
                         .size_full(),
                     )
+                    .children(self.drop_mark(cx))
                     .vertical_scrollbar(&self.rows_scroll),
             )
             .child(
@@ -589,18 +683,6 @@ impl LiteApp {
             Some(Config::Environments) => target == Target::Root(self.current),
             None => self.key().map(Target::Node) == Some(target),
         };
-        // While a request is dragged: folder that would receive it, or line where it would go.
-        let drop = self.drop.filter(|_| cx.has_active_drag());
-        let receives = drop.is_some_and(|(book, place)| match target {
-            Target::Workspace => false,
-            Target::Root(root) => (root, Place::Inside(None)) == (book, place),
-            Target::Node(key) => (key.book, Place::Inside(Some(key.node))) == (book, place),
-        });
-        let edge = drop.and_then(|(book, place)| match (target, place) {
-            (Target::Node(key), Place::Before(node)) if key == (Key { book, node }) => Some(px(-2.)),
-            (Target::Node(key), Place::After(node)) if key == (Key { book, node }) => Some(px(28.)),
-            _ => None,
-        });
         let hover = theme.accent;
         let group = SharedString::from(match target {
             Target::Workspace => "row".to_owned(),
@@ -610,21 +692,18 @@ impl LiteApp {
         let line = h_flex()
             .id(group.clone())
             .group(group.clone())
-            .relative()
             .w_full()
             .h(px(28.))
-            .pl(px(6.) + px(14.) * depth.saturating_sub(1) as f32)
+            .pl(indent(depth))
             .pr_1()
             .gap_2()
             .rounded(px(6.))
             .text_sm()
             .when(folder, |el| el.bg(theme::band(cx)))
             .map(|el| match current {
-                _ if receives => el.bg(theme.drop_target),
                 true => el.bg(theme::selected(cx)).font_weight(FontWeight::SEMIBOLD),
                 false => el.hover(move |s| s.bg(hover)),
             })
-            .children(edge.map(|top| div().absolute().left_0().right_0().top(top).h(px(2.)).bg(theme.drag_border)))
             .child(tag);
         if let Some(input) = rename {
             return spaced(line.child(input));
@@ -635,7 +714,7 @@ impl LiteApp {
         };
         let line = line.cursor_pointer()
             .when_some(dragged, |el, (key, name)| {
-                el.on_drag(key, move |_, _, _, cx| cx.new(|_| DragLabel(name.clone())))
+                el.on_drag(key, move |_, grip, _, cx| cx.new(|_| DragLabel { name: name.clone(), grip }))
             })
             .child(div().flex_1().min_w_0().truncate().when(bold, |el| el.font_weight(FontWeight::BOLD))
                 .when(failure.is_some(), |el| el.text_color(theme.danger)).child(name))
@@ -698,6 +777,11 @@ impl LiteApp {
             .child(self.auth_editor(target, cx));
         div().size_full().p(theme::GAP).child(pane)
     }
+}
+
+/// Left margin of the content of a tree row.
+fn indent(depth: usize) -> Pixels {
+    px(6.) + px(14.) * depth.saturating_sub(1) as f32
 }
 
 /// Tree row set apart from its neighbors and the scrollbar; all have the same height for `uniform_list`.

@@ -52,7 +52,8 @@ In Insomnia, export the collection in the **Insomnia v5** format (YAML).
 - **Env.**: as JSON or as a table, where each value is text or JSON (number, list, object…).
 - **Left menu**: right-click, or the "…" button on hover, to add, rename, copy or delete.
   Deleting a folder can keep its content, moved one level up. Double-clicking a request renames it.
-  Drag a request to reorder it or to move it to another folder of its collection; when the tree is sorted, only the folder changes.
+  Drag a request to reorder it or to move it to another folder or collection; the new place is highlighted.
+  When the tree is sorted, only the folder or collection is chosen: the sorting gives the position.
   Collections and folders have their own authentication, which their requests inherit.
   Sorting is set in the "Personal Workspace" menu and applies to all collections, themselves included. It only changes the
   display: file order, name, or most recently sent requests first. The tree expands and scrolls to the shown request.
@@ -95,13 +96,13 @@ of a response are kept. Deleting a request, or the file of a collection, clears 
 
 ## Versions
 
-The version is set only in `Cargo.toml` (currently 0.2.0) and follows [semantic versioning](https://semver.org). It shows in the window title, at the bottom of
+The version is set only in `Cargo.toml` (currently 0.3.0) and follows [semantic versioning](https://semver.org). It shows in the window title, at the bottom of
 the preferences, in the properties of the executable and in the `User-Agent` header.
 
 Every commit on `master` and every pull request to it runs the tests and builds the Windows release on GitHub
 (`.github/workflows/windows.yml`). The executable and its license files can be downloaded from the run's page, under "Artifacts".
 
-To publish a version, set it in `Cargo.toml`, commit, then push the matching tag (`git tag v0.2.0`, `git push origin v0.2.0`):
+To publish a version, set it in `Cargo.toml`, commit, then push the matching tag (`git tag v0.3.0`, `git push origin v0.3.0`):
 the same workflow adds the zipped executable to a GitHub release.
 
 ## Code
