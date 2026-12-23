@@ -1,9 +1,10 @@
-// Writes THIRD-PARTY-LICENSES.txt: crates linked into the Windows build, then the libraries of assets/js.
+// Writes THIRD-PARTY-LICENSES.txt: crates linked into the Windows and Linux builds, then the libraries of assets/js.
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 
-const args = ['metadata', '--format-version', '1', '--locked', '--filter-platform', 'x86_64-pc-windows-msvc'];
+const args = ['metadata', '--format-version', '1', '--locked', '--filter-platform', 'x86_64-pc-windows-msvc',
+  '--filter-platform', 'x86_64-unknown-linux-gnu'];
 const meta = JSON.parse(execFileSync('cargo', args, { maxBuffer: 1 << 28, encoding: 'utf8' }));
 const nodes = new Map(meta.resolve.nodes.map(n => [n.id, n]));
 const reached = new Set();
@@ -34,7 +35,7 @@ for (const p of crates) {
   }
 }
 writeFileSync('THIRD-PARTY-LICENSES.txt', [
-  'Third-party software included in Sendwright (Windows build).\n',
+  'Third-party software included in Sendwright (Windows and Linux builds).\n',
   `${line}\nRust crates: name | license | source\n${line}\n`, list.join('\n'),
   `\n${line}\nCrates published without a license file: name | license | authors\n${line}\n`, missing.join('\n'), '',
   ...[...texts].map(([text, users]) => `${line}\n${users.join('\n')}\n${line}\n\n${text}\n`),

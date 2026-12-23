@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Sendwright
+GenericName=HTTP client
+Comment=Native HTTP client that opens Insomnia collections
+Exec=sendwright %f
+Icon=sendwright
+Terminal=false
+Categories=Development;WebDevelopment;
+Keywords=HTTP;REST;API;Insomnia;
+StartupWMClass=sendwright
