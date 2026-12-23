@@ -37,6 +37,13 @@ struct Row {
     _subscriptions: Vec<Subscription>,
 }
 
+/// Height of a row, line included.
+const ROW: Pixels = px(32.);
+/// Widths of the columns around the name and the value.
+const CHECK: Pixels = px(34.);
+const KIND: Pixels = px(62.);
+const DELETE: Pixels = px(32.);
+
 pub struct Table {
     rows: Vec<Row>,
     next_id: usize,
@@ -172,51 +179,98 @@ impl Table {
         .detach();
     }
 
-    fn row(&self, row: &Row, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let id = row.id;
-        let file = row.part.file.is_some();
+    /// The entries have a type, chosen in its own column.
+    fn typed(&self) -> bool {
+        self.content != Content::Pairs
+    }
+
+    /// Titles of the columns, whose widths match those of `row`.
+    fn header(&self, cx: &App) -> Div {
+        let theme = cx.theme();
+        let title = |text: &'static str| h_flex().flex_1().min_w_0().h_full().px_2().child(text);
         h_flex()
             .flex_none()
             .w_full()
-            .gap_2()
+            .h(px(26.))
+            .bg(theme.muted)
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.muted_foreground)
+            .when(self.content != Content::Variables, |el| el.child(div().flex_none().w(CHECK).h_full().border_r_1().border_color(theme.input)))
+            .child(title("Name"))
+            .child(title("Value").border_l_1().border_color(theme.input))
+            .when(self.typed(), |el| el.child(div().flex_none().w(KIND).text_center().child("Type")))
+            .child(div().flex_none().w(DELETE))
+    }
+
+    /// Field filling a cell; the cell is outlined while it has the focus.
+    fn cell(&self, state: &Entity<InputState>, disabled: bool, window: &Window, cx: &App) -> Div {
+        let focused = state.focus_handle(cx).is_focused(window);
+        h_flex()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(
+                div().flex_1().min_w_0().when(disabled, |el| el.opacity(0.5))
+                    .child(input::view(state, &self.scope).small().appearance(false).h(ROW - px(1.))),
+            )
+            .when(focused, |el| el.child(div().absolute().inset_0().border_2().border_color(cx.theme().ring)))
+    }
+
+    fn row(&self, row: &Row, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let id = row.id;
+        let file = row.part.file.is_some();
+        let line = cx.theme().input;
+        let kind = match (self.content, file, row.json) {
+            (Content::Files, true, _) => "File",
+            (Content::Variables, _, true) => "JSON",
+            _ => "Text",
+        };
+        h_flex()
+            .flex_none()
+            .w_full()
+            .h(ROW)
+            .border_t_1()
+            .border_color(line)
             .when(self.content != Content::Variables, |el| {
                 el.child(
-                    Checkbox::new(("enabled", id))
-                        .checked(!row.part.disabled)
-                        .tooltip("Send this entry")
-                        .on_change(cx.listener(move |this, on: &bool, _, cx| this.edit(id, cx, |p| p.disabled = !*on))),
+                    h_flex().flex_none().w(CHECK).h_full().justify_center().border_r_1().border_color(line).child(
+                        Checkbox::new(("enabled", id))
+                            .checked(!row.part.disabled)
+                            .tooltip("Send this entry")
+                            .on_change(cx.listener(move |this, on: &bool, _, cx| this.edit(id, cx, |p| p.disabled = !*on))),
+                    ),
                 )
             })
-            .child(div().flex_1().min_w_0().when(row.part.disabled, |el| el.opacity(0.5)).child(input::view(&row.name, &self.scope).small()))
-            .child(div().flex_1().min_w_0().when(row.part.disabled, |el| el.opacity(0.5)).child(input::view(&row.value, &self.scope).small()))
-            .when(file, |el| {
+            .child(self.cell(&row.name, row.part.disabled, window, cx))
+            .child(self.cell(&row.value, row.part.disabled, window, cx).border_l_1().border_color(line).when(file, |el| {
                 el.child(
-                    Button::new(("choose", id)).small().icon(IconName::FolderOpen).tooltip("Choose a file")
+                    Button::new(("choose", id)).ghost().small().mr_1().icon(IconName::FolderOpen).tooltip("Choose a file")
                         .on_click(cx.listener(move |this, _, window, cx| this.choose_file(id, window, cx))),
                 )
-            })
-            .when(self.content == Content::Variables, |el| {
+            }))
+            .when(self.typed(), |el| {
+                let files = self.content == Content::Files;
                 el.child(
-                    Button::new(("json", id)).ghost().small().w(px(62.)).label(if row.json { "JSON" } else { "Text" })
-                        .tooltip("Change the value type")
-                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_json(id, cx))),
-                )
-            })
-            .when(self.content == Content::Files, |el| {
-                el.child(
-                    Button::new(("kind", id)).ghost().small().w(px(62.)).label(if file { "File" } else { "Text" })
-                        .tooltip("Change the entry type")
-                        .on_click(cx.listener(move |this, _, window, cx| this.toggle_file(id, window, cx))),
+                    Button::new(("kind", id)).ghost().small().w(KIND).label(kind)
+                        .tooltip(if files { "Change the entry type" } else { "Change the value type" })
+                        .on_click(cx.listener(move |this, _, window, cx| match files {
+                            true => this.toggle_file(id, window, cx),
+                            false => this.toggle_json(id, cx),
+                        })),
                 )
             })
             .child(
-                Button::new(("delete", id)).ghost().small().icon(IconName::Close).tooltip("Delete").on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.rows.retain(|r| r.id != id);
-                        cx.emit(Edited);
-                        cx.notify();
-                    },
-                )),
+                h_flex().flex_none().w(DELETE).justify_center().child(
+                    Button::new(("delete", id)).ghost().small().icon(IconName::Close).tooltip("Delete").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.rows.retain(|r| r.id != id);
+                            cx.emit(Edited);
+                            cx.notify();
+                        },
+                    )),
+                ),
             )
     }
 }
@@ -226,15 +280,17 @@ pub fn one_file() -> PathPromptOptions {
 }
 
 impl Render for Table {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows: Vec<_> = self.rows.iter().map(|row| self.row(row, cx).into_any_element()).collect();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let rows: Vec<_> = self.rows.iter().map(|row| self.row(row, window, cx).into_any_element()).collect();
         v_flex()
             .id("table")
             .size_full()
             .gap_1()
             .overflow_y_scroll()
             .when(rows.is_empty(), |el| el.child(div().text_sm().text_color(cx.theme().muted_foreground).child("No entries.")))
-            .children(rows)
+            .when(!rows.is_empty(), |el| {
+                el.child(v_flex().flex_none().w_full().border_1().border_color(cx.theme().input).child(self.header(cx)).children(rows))
+            })
             .child(
                 h_flex().flex_none().child(Button::new("add").ghost().small().icon(IconName::Plus).label("Add").on_click(cx.listener(
                     |this, _, window, cx| {

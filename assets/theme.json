@@ -165,7 +165,7 @@
         "primary.hover.background": "#ffd573",
         "primary.active.background": "#f0b52e",
         "primary.foreground": "#1b1640",
-        "button.background": "#2c2464",
+        "button.background": "#1b1640",
         "button.foreground": "#ebe8fa",
         "button.hover.background": "#382e7c",
         "button.active.background": "#43379a",

@@ -1249,7 +1249,7 @@ impl LiteApp {
                     .flex_none()
                     .gap_1()
                     .p_2()
-                    .rounded(px(4.))
+                    .rounded(theme.radius)
                     .border_1()
                     .border_color(theme.border)
                     .child(
@@ -1275,7 +1275,7 @@ impl LiteApp {
                     .flex_none()
                     .gap_2()
                     .child(
-                        Button::new("import-query").small().label("Import from URL").disabled(!importable)
+                        Button::new("import-query").small().h(theme::FIELD).label("Import from URL").disabled(!importable)
                             .tooltip("Moves the parameters written in the URL to this list")
                             .on_click(cx.listener(|this, _, window, cx| this.import_query(window, cx))),
                     )
@@ -1286,7 +1286,7 @@ impl LiteApp {
 
     fn bulk_button(&self, tab: usize, cx: &mut Context<Self>) -> Button {
         let label = if self.bulk.contains(&tab) { "Table edit" } else { "Bulk edit" };
-        Button::new("bulk").small().label(label).on_click(cx.listener(move |this, _, window, cx| {
+        Button::new("bulk").small().h(theme::FIELD).label(label).on_click(cx.listener(move |this, _, window, cx| {
             if !this.bulk.remove(&tab) {
                 this.bulk.insert(tab);
             }
@@ -1329,6 +1329,7 @@ impl LiteApp {
         let table = self.prefs.env_table;
         let button = Button::new("env-table")
             .small()
+            .h(theme::FIELD)
             .label(if table { "JSON edit" } else { "Table edit" })
             .disabled(self.env_error.is_some())
             .on_click(cx.listener(|this, _, window, cx| this.toggle_env_table(window, cx)));
@@ -1341,7 +1342,7 @@ impl LiteApp {
             .child(h_flex().flex_none().gap_2().child(button).when(!managing && self.current != 0, |el| {
                 let name = self.collection().env_label(self.edited_env);
                 el.child(
-                    Button::new("manage-envs").small().label("Manage environments…")
+                    Button::new("manage-envs").small().h(theme::FIELD).label("Manage environments…")
                         .on_click(cx.listener(|this, _, window, cx| this.show_config(Config::Environments, window, cx))),
                 )
                 .child(div().min_w_0().truncate().text_sm().text_color(cx.theme().muted_foreground).child(name))
@@ -1377,9 +1378,9 @@ impl LiteApp {
             Body::File(_) => pane.child(
                 h_flex()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().child(input::view(&self.body_file, &self.scope).small()))
+                    .child(div().flex_1().min_w_0().child(theme::field(input::view(&self.body_file, &self.scope).small(), cx)))
                     .child(
-                        Button::new("choose-body").small().label("Choose…")
+                        Button::new("choose-body").small().h(theme::FIELD).label("Choose…")
                             .on_click(cx.listener(|this, _, window, cx| this.choose_body_file(window, cx))),
                     ),
             ),
@@ -1400,7 +1401,7 @@ impl LiteApp {
         let view = cx.entity();
         let root = matches!(target, Target::Root(_));
         let label = if root && id.is_empty() { edit::auth_label("none") } else { edit::auth_label(&id) };
-        let menu = Button::new("auth-type").small().label(label).dropdown_caret(true).dropdown_menu({
+        let menu = Button::new("auth-type").small().h(theme::FIELD).label(label).dropdown_caret(true).dropdown_menu({
             let id = id.clone();
             move |mut menu, _, _| {
                 let types: Vec<&str> = AUTH_TYPES.iter().map(|t| t.id).collect();
@@ -1445,14 +1446,14 @@ impl LiteApp {
                 )
             }))
             .children(self.auth_fields.iter().map(|field| {
-                let input = input::view(&field.state, &self.scope).small();
+                let input = theme::field(input::view(&field.state, &self.scope).small(), cx);
                 line(field.label).child(div().flex_1().min_w_0().child(if field.masked { input.mask_toggle() } else { input }))
             }))
             .when(id == "apikey", |el| {
                 let place = auth["addTo"].as_str().unwrap_or("header").to_owned();
                 let label = KEY_PLACES.iter().find(|(p, _)| *p == place).map_or(place.clone(), |(_, label)| (*label).into());
                 let view = cx.entity();
-                el.child(line("Add to").child(Button::new("key-place").small().label(label).dropdown_caret(true).dropdown_menu(
+                el.child(line("Add to").child(Button::new("key-place").small().h(theme::FIELD).label(label).dropdown_caret(true).dropdown_menu(
                     move |mut menu, _, _| {
                         for (value, label) in KEY_PLACES {
                             let view = view.clone();

@@ -41,6 +41,14 @@ pub fn selected(cx: &App) -> Hsla {
 /// Half the gap between two panels.
 pub const GAP: Pixels = px(5.);
 
+/// Height of the fields, lists and framed buttons.
+pub const FIELD: Pixels = px(30.);
+
+/// Framed field or list: same height and background everywhere, including in dark mode.
+pub fn field<T: Styled>(el: T, cx: &App) -> T {
+    el.h(FIELD).bg(cx.theme().background)
+}
+
 /// Rounded block laid on the window background.
 pub fn panel(cx: &App) -> Div {
     let theme = cx.theme();

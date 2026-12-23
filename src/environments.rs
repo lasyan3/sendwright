@@ -155,12 +155,12 @@ impl LiteApp {
             .gap_2()
             .child(div().id("envs").flex().flex_col().flex_1().min_h_0().gap_1().overflow_y_scroll().children(rows))
             .child(
-                Button::new("add-env").small().icon(IconName::Plus).label("Add").disabled(self.is_busy(self.current))
+                Button::new("add-env").small().h(theme::FIELD).icon(IconName::Plus).label("Add").disabled(self.is_busy(self.current))
                     .on_click(cx.listener(|this, _, window, cx| this.add_env(false, window, cx))),
             );
         let title = match edited {
             0 => div().flex_1().min_w_0().text_sm().text_color(muted).child("Base environment: its variables apply in all the others, which can override them."),
-            _ => div().flex_1().min_w_0().child(Input::new(&self.env_name).small()),
+            _ => div().flex_1().min_w_0().child(theme::field(Input::new(&self.env_name).small(), cx)),
         };
         let content = v_flex()
             .flex_1()
@@ -173,17 +173,17 @@ impl LiteApp {
                     .gap_2()
                     .child(title)
                     .child(
-                        Button::new("use-env").small().label(if edited == active { "Active" } else { "Activate" })
+                        Button::new("use-env").small().h(theme::FIELD).label(if edited == active { "Active" } else { "Activate" })
                             .disabled(edited == active)
                             .on_click(cx.listener(move |this, _, window, cx| this.set_env(edited, window, cx))),
                     )
                     .child(
-                        Button::new("copy-env").small().label("Duplicate").disabled(self.is_busy(self.current))
+                        Button::new("copy-env").small().h(theme::FIELD).label("Duplicate").disabled(self.is_busy(self.current))
                             .on_click(cx.listener(|this, _, window, cx| this.add_env(true, window, cx))),
                     )
                     .when(edited > 0, |el| {
                         el.child(
-                            Button::new("delete-env").small().danger().label("Delete…").disabled(self.is_busy(self.current))
+                            Button::new("delete-env").small().h(theme::FIELD).danger().label("Delete…").disabled(self.is_busy(self.current))
                                 .on_click(cx.listener(|this, _, window, cx| this.delete_env(window, cx))),
                         )
                     }),

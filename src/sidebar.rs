@@ -416,10 +416,10 @@ impl LiteApp {
                 h_flex()
                     .flex_none()
                     .w_full()
-                    .h(px(28.))
+                    .h(theme::FIELD)
                     .gap_1()
                     .child(div().flex_1().min_w_0().h_full().child(
-                        Select::new(&self.env_select).small().disabled(none).placeholder("Environment"),
+                        theme::field(Select::new(&self.env_select).small(), cx).disabled(none).placeholder("Environment"),
                     ))
                     .child(
                         Button::new("environments").ghost().small().icon(IconName::Settings2).disabled(none)
@@ -463,11 +463,11 @@ impl LiteApp {
                     .flex_none()
                     .gap_2()
                     .child(
-                        Button::new("new-collection").small().flex_auto().label("New collection")
+                        Button::new("new-collection").small().h(theme::FIELD).primary().flex_auto().label("New collection").font_weight(FontWeight::SEMIBOLD)
                             .on_click(cx.listener(|this, _, window, cx| this.new_collection(Target::Workspace, window, cx))),
                     )
                     .child(
-                        Button::new("open").small().flex_auto().label("Open…")
+                        Button::new("open").small().h(theme::FIELD).flex_auto().label("Open…")
                             .on_click(cx.listener(|this, _, window, cx| this.pick_files(window, cx))),
                     ),
             )
