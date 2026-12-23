@@ -8,7 +8,7 @@ Free code signing provided by [SignPath.io](https://about.signpath.io), certific
 ## What is signed
 
 Only `sendwright.exe`, as published on the [releases page](https://github.com/lasyan3/sendwright/releases). It is built from the source code of
-this repository by [GitHub Actions](.github/workflows/windows.yml), from a version tag (`v*`). Binaries built anywhere else are not signed.
+this repository by [GitHub Actions](.github/workflows/release.yml), from a version tag (`v*`). Binaries built anywhere else are not signed, nor are the Linux packages.
 
 The open source libraries built into the executable are listed in [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt).
 

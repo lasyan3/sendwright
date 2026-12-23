@@ -99,11 +99,25 @@ of a response are kept. Deleting a request, or the file of a collection, clears 
 The version is set only in `Cargo.toml` (currently 0.3.0) and follows [semantic versioning](https://semver.org). It shows in the window title, at the bottom of
 the preferences, in the properties of the executable and in the `User-Agent` header.
 
-Every commit on `master` and every pull request to it runs the tests and builds the Windows release on GitHub
-(`.github/workflows/windows.yml`). The executable and its license files can be downloaded from the run's page, under "Artifacts".
+Every commit on `master` and every pull request to it runs the tests and builds the Windows and Linux releases on GitHub
+(`.github/workflows/release.yml`). The files can be downloaded from the run's page, under "Artifacts".
 
 To publish a version, set it in `Cargo.toml`, commit, then push the matching tag (`git tag v0.3.0`, `git push origin v0.3.0`):
-the same workflow adds the zipped executable to a GitHub release.
+the same workflow creates a GitHub release with the zipped Windows executable, the Linux AppImage and the Linux `.tar.gz`.
+
+## Linux
+
+The packages are for x86-64 distributions with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36…), under Wayland or X11.
+They use the graphics drivers, `libxcb`, `libxkbcommon` and `libxkbcommon-x11` of the system.
+
+- **AppImage**: a single file to make executable (`chmod +x sendwright-*.AppImage`) and run.
+- **`.tar.gz`**: the executable with its icon and menu entry. To install it for the current user:
+  `tar -xzf sendwright-*.tar.gz --strip-components=1 -C ~/.local` (`~/.local/bin` must be in the `PATH`).
+
+To build them, install the packages listed in the `linux` job of the workflow, then run `cargo build --release --locked` and
+`tools/package-linux.sh`, which writes to `dist`.
+
+After changing the dependencies, `node tools/third-party-licenses.mjs` updates `THIRD-PARTY-LICENSES.txt` for both systems.
 
 ## Code
 

@@ -1685,6 +1685,8 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions { title: Some(concat!("Sendwright v", env!("CARGO_PKG_VERSION")).into()), ..Default::default() }),
+            // Links the window to `assets/linux/sendwright.desktop`, for its name and icon.
+            app_id: Some("sendwright".into()),
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, |window, cx| {
