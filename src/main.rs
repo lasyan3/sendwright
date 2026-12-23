@@ -39,6 +39,7 @@ use sendwright::{
     model::{Body, Collection, Kind, Pair, Request},
     pipeline::Outcome,
     prefs::{self, Preferences, ResponseLayout, TabLayout},
+    tree::Place,
     vars::{Scope, tags},
 };
 use look::{Content, Method, SharedScope};
@@ -207,6 +208,8 @@ struct LiteApp {
     rows: Vec<(Target, usize)>,
     rows_scroll: UniformListScrollHandle,
     rename: Option<Rename>,
+    /// Where the request being dragged would go: collection and place.
+    drop: Option<(usize, Place)>,
     config: Option<Config>,
     method: Entity<SelectState<Vec<Method>>>,
     env_select: Entity<SelectState<Vec<SharedString>>>,
@@ -434,6 +437,7 @@ impl LiteApp {
             rows: vec![],
             rows_scroll: UniformListScrollHandle::new(),
             rename: None,
+            drop: None,
             config: None,
             method,
             env_select,

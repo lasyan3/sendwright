@@ -166,7 +166,7 @@ struct Writer<'a> {
     collection: &'a Collection,
     /// Original items of the copied requests.
     templates: HashMap<usize, Value>,
-    /// Original items, content included, of the nodes that changed folder.
+    /// Original items, content included, of the nodes that moved.
     moved: HashMap<usize, Value>,
     now: u64,
 }

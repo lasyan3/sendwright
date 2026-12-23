@@ -69,7 +69,7 @@ pub struct Node {
     pub source: Option<usize>,
     /// For a copy not saved yet: `source` of the original.
     pub template: Option<usize>,
-    /// Has moved to another folder since the last save.
+    /// Has moved in the tree since the last save.
     pub moved: bool,
     pub children: Vec<usize>,
     pub headers: Vec<Pair>,

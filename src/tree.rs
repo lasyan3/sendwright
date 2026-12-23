@@ -26,6 +26,15 @@ impl Sort {
     ];
 }
 
+/// Where to move a node.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Place {
+    Before(usize),
+    After(usize),
+    /// At the end of a folder, or of the root.
+    Inside(Option<usize>),
+}
+
 fn blank(name: &str, kind: Kind, prefix: &str) -> Node {
     Node {
         id: new_id(prefix),
@@ -80,19 +89,55 @@ impl Collection {
     }
 
     fn insert(&mut self, mut node: Node, parent: Option<usize>, at: usize) -> usize {
-        let siblings = self.children(parent);
-        let key = |i: usize| siblings.get(i).map(|n| self.nodes[*n].sort_key);
-        node.sort_key = match (at.checked_sub(1).and_then(key), key(at)) {
-            (Some(before), Some(after)) => before + (after - before) / 2.0,
-            (Some(before), None) => before + 1.0,
-            (None, Some(after)) => after - 1.0,
-            (None, None) => 0.0,
-        };
+        node.sort_key = self.sort_key_at(self.children(parent), at);
         node.parent = parent;
         let index = self.nodes.len();
         self.nodes.push(node);
         self.children_mut(parent).insert(at, index);
         index
+    }
+
+    /// Key that puts a node at rank `at` among `siblings`.
+    fn sort_key_at(&self, siblings: &[usize], at: usize) -> f64 {
+        let key = |i: usize| siblings.get(i).map(|n| self.nodes[*n].sort_key);
+        match (at.checked_sub(1).and_then(key), key(at)) {
+            (Some(before), Some(after)) => {
+                let middle = before + (after - before) / 2.0;
+                // Keys too close to fit one in between: on a tie, the file order decides.
+                if middle < after { middle } else { before }
+            }
+            (Some(before), None) => before + 1.0,
+            (None, Some(after)) => after - 1.0,
+            (None, None) => 0.0,
+        }
+    }
+
+    /// Moves a node with its content. `false` if it is already there or if the place is inside itself.
+    pub fn move_to(&mut self, index: usize, place: Place) -> bool {
+        let parent = match place {
+            Place::Before(i) | Place::After(i) => self.nodes[i].parent,
+            Place::Inside(parent) => parent,
+        };
+        if parent.is_some_and(|parent| self.subtree(index).contains(&parent)) {
+            return false;
+        }
+        let old = self.nodes[index].parent;
+        let rank = self.children(old).iter().position(|i| *i == index);
+        let mut siblings = self.children(parent).to_vec();
+        siblings.retain(|i| *i != index);
+        let rank_of = |node: usize| siblings.iter().position(|i| *i == node);
+        let at = match place {
+            Place::Before(i) => rank_of(i),
+            Place::After(i) => rank_of(i).map(|i| i + 1),
+            Place::Inside(_) => Some(siblings.len()),
+        };
+        let Some(at) = at.filter(|at| old != parent || rank != Some(*at)) else { return false };
+        let sort_key = self.sort_key_at(&siblings, at);
+        self.children_mut(old).retain(|i| *i != index);
+        self.children_mut(parent).insert(at, index);
+        let node = &mut self.nodes[index];
+        (node.parent, node.sort_key, node.moved) = (parent, sort_key, true);
+        true
     }
 
     /// Copies a request right after the original.

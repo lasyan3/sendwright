@@ -52,6 +52,7 @@ In Insomnia, export the collection in the **Insomnia v5** format (YAML).
 - **Env.**: as JSON or as a table, where each value is text or JSON (number, list, object…).
 - **Left menu**: right-click, or the "…" button on hover, to add, rename, copy or delete.
   Deleting a folder can keep its content, moved one level up. Double-clicking a request renames it.
+  Drag a request to reorder it or to move it to another folder of its collection; when the tree is sorted, only the folder changes.
   Collections and folders have their own authentication, which their requests inherit.
   Sorting is set in the "Personal Workspace" menu and applies to all collections, themselves included. It only changes the
   display: file order, name, or most recently sent requests first. The tree expands and scrolls to the shown request.

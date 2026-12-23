@@ -697,6 +697,59 @@ collection:
 }
 
 #[test]
+fn requests_are_moved_and_saved() {
+    use sendwright::{model::Node, save::Document, tree::Place};
+    // The file order differs from the display order, and two keys leave no room between them.
+    let source = "type: collection.insomnia.rest/5.0
+collection:
+  - { name: c, method: GET, url: a, custom: 3, meta: { id: req_c, sortKey: 3 } }
+  - { name: a, method: GET, url: a, custom: 1, meta: { id: req_a, sortKey: 1 } }
+  - { name: b, method: GET, url: a, custom: 2, meta: { id: req_b, sortKey: 1.0000000000000002 } }
+  - name: F
+    meta: { id: fld_f, sortKey: 4 }
+    children:
+      - { name: x, method: GET, url: a }
+      - { name: y, method: GET, url: a }
+      - { name: G, meta: { id: fld_g }, children: [] }
+";
+    let path = std::env::temp_dir().join(format!("sendwright-move-{}.yaml", std::process::id()));
+    std::fs::write(&path, source).unwrap();
+    let (mut document, mut c) = Document::open(&path).unwrap();
+    let node = |c: &Collection, name: &str| c.nodes.iter().position(|n| n.name == name).unwrap();
+    let names = |c: &Collection, parent| c.children(parent).iter().map(|i| c.nodes[*i].name.clone()).collect::<String>();
+    let [a, b, x, y, f, g] = ["a", "b", "x", "y", "F", "G"].map(|name| node(&c, name));
+    let third = node(&c, "c");
+    let mut check = |c: &mut Collection, root: &str, folder: &str| {
+        assert_eq!((names(c, None), names(c, Some(f))), (root.into(), folder.into()));
+        document.save(c).unwrap();
+        let (_, reopened) = Document::open(&path).unwrap();
+        assert_eq!((names(&reopened, None), names(&reopened, Some(node(&reopened, "F")))), (root.into(), folder.into()));
+    };
+
+    // Already there, or inside itself.
+    for (index, place) in [(a, Place::Before(b)), (b, Place::After(a)), (a, Place::After(a)), (f, Place::Inside(None)), (f, Place::Inside(Some(g)))] {
+        assert!(!c.move_to(index, place));
+    }
+    assert!(c.move_to(third, Place::After(a)));
+    check(&mut c, "acbF", "xyG");
+    assert!(c.move_to(y, Place::Before(x)));
+    check(&mut c, "acbF", "yxG");
+    assert!(c.move_to(a, Place::Inside(Some(f))) && c.move_to(x, Place::Before(third)));
+    // Changed and not saved yet: both survive the move.
+    c.nodes[a].name = "A".into();
+    let new = c.append(Node::new_request("n"), None);
+    assert!(c.move_to(new, Place::After(y)));
+    check(&mut c, "xcbF", "ynGA");
+    assert!(c.move_to(a, Place::Inside(None)));
+    check(&mut c, "xcbFA", "ynG");
+
+    let saved: Value = serde_yaml_ng::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let custom = |name: &str| saved["collection"].as_array().unwrap().iter().find(|i| i["name"] == name).unwrap()["custom"].clone();
+    assert_eq!([custom("A"), custom("b"), custom("c")], [json!(1), json!(2), json!(3)]);
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
 fn environments_are_managed_and_saved() {
     use sendwright::save::Document;
     let read = |path: &std::path::Path| serde_yaml_ng::from_str::<Value>(&std::fs::read_to_string(path).unwrap()).unwrap();
