@@ -10,7 +10,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sendwright::vars::{Scope, tags};
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{cell::RefCell, rc::Rc};
 
 /// Variables of the shown request, shared with the tooltips.
 pub type SharedScope = Rc<RefCell<Scope>>;
@@ -249,8 +249,4 @@ impl HoverProvider for VariableHover {
             range: Some(lsp_types::Range::new(text.offset_to_position(range.start), text.offset_to_position(range.end))),
         })))
     }
-}
-
-pub fn app_icon() -> Arc<Image> {
-    Arc::new(Image::from_bytes(ImageFormat::Svg, include_bytes!("../assets/icon/icon.svg").to_vec()))
 }

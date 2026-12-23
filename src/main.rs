@@ -48,7 +48,6 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
-    sync::Arc,
 };
 use sidebar::Rename;
 use table::{Edited, Table};
@@ -230,7 +229,6 @@ struct LiteApp {
     auth_fields: Vec<AuthField>,
     response: Entity<EditorState>,
     scope: SharedScope,
-    icon: Arc<Image>,
     prefs: Preferences,
     prefs_open: bool,
     /// False if the preferences file is unreadable: only a user choice replaces it.
@@ -453,7 +451,6 @@ impl LiteApp {
             auth_fields: vec![],
             response,
             scope,
-            icon: look::app_icon(),
             prefs,
             prefs_open: false,
             prefs_readable,
@@ -1084,6 +1081,7 @@ impl LiteApp {
                                 response_view.update(cx, |this, cx| this.set_response_layout(RESPONSES[*index], cx));
                             }),
                     )
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(concat!("Sendwright v", env!("CARGO_PKG_VERSION"))))
             })
     }
 

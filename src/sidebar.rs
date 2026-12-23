@@ -411,14 +411,6 @@ impl LiteApp {
             .size_full()
             .gap_2()
             .p(theme::GAP)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .px_1()
-                    .child(img(self.icon.clone()).flex_none().size(px(22.)))
-                    .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).truncate().child("Sendwright"))
-                    .child(self.preferences(cx)),
-            )
             // `Select` fills the available space: its height is fixed so that the tree can show.
             .child(
                 h_flex()
@@ -433,7 +425,8 @@ impl LiteApp {
                         Button::new("environments").ghost().small().icon(IconName::Settings2).disabled(none)
                             .tooltip("Manage environments")
                             .on_click(cx.listener(|this, _, window, cx| this.show_config(Config::Environments, window, cx))),
-                    ),
+                    )
+                    .child(self.preferences(cx)),
             )
             .child(
                 div()
