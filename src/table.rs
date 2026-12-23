@@ -10,7 +10,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use insomnia_lite::model::{FormPart, Vars};
+use sendwright::model::{FormPart, Vars};
 use serde_json::Value;
 
 /// Émis après chaque modification faite par l'utilisateur.

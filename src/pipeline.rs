@@ -257,7 +257,7 @@ impl Run<'_> {
             Body::Multipart(parts) => {
                 let mut seed = [0u8; 16];
                 getrandom::fill(&mut seed).map_err(|e| anyhow!("{e}"))?;
-                let boundary = format!("insomnia-lite-{:032x}", u128::from_ne_bytes(seed));
+                let boundary = format!("sendwright-{:032x}", u128::from_ne_bytes(seed));
                 let mut bytes = vec![];
                 for part in parts.iter().filter(|p| !p.disabled) {
                     let name = vars.text(&part.name)?.replace('"', "%22");

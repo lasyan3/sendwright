@@ -1,5 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-//! Interface GPUI. Usage : `insomnia-lite [export.yaml]`.
+//! Interface GPUI. Usage : `sendwright [export.yaml]`.
 mod drafts;
 mod environments;
 mod input;
@@ -32,7 +32,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use insomnia_lite::{
+use sendwright::{
     edit::{self, AUTH_TYPES, BODY_TYPES, BodyType, KEY_PLACES},
     history::Entry,
     http::Client,
@@ -54,7 +54,7 @@ use sidebar::Rename;
 use table::{Edited, Table};
 use workspace::Book;
 
-actions!(insomnia_lite, [Send, Open, Save, NewDraft, CloseTab, EditPreferences]);
+actions!(sendwright, [Send, Open, Save, NewDraft, CloseTab, EditPreferences]);
 
 const METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 /// Onglets de la requête, dans l'ordre d'affichage. Les numéros sont aussi ceux de `fields`, sauf `AUTH_TAB`.
@@ -1659,7 +1659,7 @@ impl Render for LiteApp {
             .child(resizable_panel().child(content));
         v_flex()
             .size_full()
-            .key_context("InsomniaLite")
+            .key_context("Sendwright")
             .track_focus(&self.focus)
             .p(theme::GAP)
             .bg(theme::ground(cx))
@@ -1710,7 +1710,7 @@ fn main() {
         let bounds = Bounds::centered(None, size_of_window(), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions { title: Some("Insomnia Lite".into()), ..Default::default() }),
+            titlebar: Some(TitlebarOptions { title: Some("Sendwright".into()), ..Default::default() }),
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, |window, cx| {

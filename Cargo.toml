@@ -1,10 +1,13 @@
 [package]
-name = "insomnia-lite"
+name = "sendwright"
 version = "0.1.0"
 edition = "2024"
+description = "Native HTTP client that opens Insomnia collections"
+license = "Apache-2.0"
+publish = false
 
 [lib]
-name = "insomnia_lite"
+name = "sendwright"
 
 [dependencies]
 gpui-kit = { version = "1.1", features = ["tree-sitter-javascript"] }

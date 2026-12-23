@@ -9,7 +9,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use insomnia_lite::vars::{Scope, tags};
+use sendwright::vars::{Scope, tags};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 /// Variables de la requête affichée, partagées avec les info-bulles.

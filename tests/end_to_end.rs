@@ -1,5 +1,5 @@
 //! Envois réels vers un petit serveur local qui renvoie ce qu'il reçoit.
-use insomnia_lite::{
+use sendwright::{
     http::Client,
     model::{Collection, Kind},
     pipeline::{self, Outcome},
@@ -251,7 +251,7 @@ fn https_uses_the_system_certificates() {
 
 #[test]
 fn saving_keeps_everything_that_was_not_edited() {
-    use insomnia_lite::{model::{Body, Pair}, save::{Document, updated}};
+    use sendwright::{model::{Body, Pair}, save::{Document, updated}};
     let read = |s: &str| serde_yaml_ng::from_str::<Value>(s).unwrap();
     for name in ["environment-cascade-collection", "pre-request-collection", "after-response-collection"] {
         let source = std::fs::read_to_string(format!("{}/tests/fixtures/{name}.yaml", env!("CARGO_MANIFEST_DIR"))).unwrap();
@@ -276,7 +276,7 @@ collection:
         headers: [{ name: A, value: '1', description: note }, { name: B, value: '2' }]
         body: { mimeType: text/plain, text: old }
 ";
-    let path = std::env::temp_dir().join(format!("insomnia-lite-{}.yaml", std::process::id()));
+    let path = std::env::temp_dir().join(format!("sendwright-{}.yaml", std::process::id()));
     std::fs::write(&path, source).unwrap();
     let (mut document, mut c) = Document::open(&path).unwrap();
     let x = find(&c, "x");
@@ -305,7 +305,7 @@ collection:
 
 #[test]
 fn variables_show_their_value_and_origin() {
-    use insomnia_lite::vars::{Scope, tags};
+    use sendwright::vars::{Scope, tags};
     let text = "{{ _.a }}/é{x}{{b}}{% now %}{{ open\n}}";
     let found: Vec<_> = tags(text).into_iter().map(|r| &text[r]).collect();
     assert_eq!(found, ["{{ _.a }}", "{{b}}", "{% now %}"]);
@@ -339,8 +339,20 @@ collection:
 }
 
 #[test]
+fn data_of_the_former_name_is_still_used() {
+    use sendwright::prefs::folder_in;
+    let base = std::env::temp_dir().join(format!("sendwright-folder-{}", std::process::id()));
+    assert_eq!(folder_in(&base), base.join("sendwright"));
+    std::fs::create_dir_all(base.join("insomnia-lite")).unwrap();
+    assert_eq!(folder_in(&base), base.join("insomnia-lite"));
+    std::fs::create_dir_all(base.join("sendwright")).unwrap();
+    assert_eq!(folder_in(&base), base.join("sendwright"));
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
 fn preferences_survive_a_restart() {
-    let folder = std::env::temp_dir().join(format!("insomnia-lite-prefs-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("sendwright-prefs-{}", std::process::id()));
     let path = folder.join("preferences.json");
     let mut prefs = Preferences::load(&path).unwrap();
     assert_eq!((prefs.tabs, prefs.response), (TabLayout::Vertical, ResponseLayout::Below));
@@ -366,8 +378,8 @@ fn preferences_survive_a_restart() {
 
 #[test]
 fn opened_requests_survive_a_restart() {
-    use insomnia_lite::prefs::OpenedRequest;
-    let path = std::env::temp_dir().join(format!("insomnia-lite-opened-{}.json", std::process::id()));
+    use sendwright::prefs::OpenedRequest;
+    let path = std::env::temp_dir().join(format!("sendwright-opened-{}.json", std::process::id()));
     let opened = |request: &str, shown| OpenedRequest { collection: "a".into(), request: request.into(), shown };
     let all = [opened("req_2", false), opened("req_1", true)];
     let mut prefs = Preferences::default();
@@ -384,7 +396,7 @@ fn opened_requests_survive_a_restart() {
 
 #[test]
 fn url_query_is_imported_as_parameters() {
-    use insomnia_lite::{edit::split_query, vars::Scope};
+    use sendwright::{edit::split_query, vars::Scope};
     let split = |url: &str, decode| {
         split_query(url, decode).map(|(url, p)| (url, p.into_iter().map(|p| (p.name, p.value)).collect::<Vec<_>>()))
     };
@@ -411,7 +423,7 @@ collection:
 
 #[test]
 fn body_type_changes_are_sent_and_saved() {
-    use insomnia_lite::{edit::{BodyType, body_type_erases, graphql_body, graphql_parts, set_body_type}, model::{Body, FormPart, Request}, save::updated};
+    use sendwright::{edit::{BodyType, body_type_erases, graphql_body, graphql_parts, set_body_type}, model::{Body, FormPart, Request}, save::updated};
     let source = "type: collection.insomnia.rest/5.0
 collection:
   - name: r
@@ -461,7 +473,7 @@ collection:
 
     // Un formulaire garde ses champs, y compris ceux que l'application ne connaît pas.
     set_body_type(&mut c.nodes[1], BodyType::Multipart);
-    let path = std::env::temp_dir().join(format!("insomnia-lite-part-{}.txt", std::process::id()));
+    let path = std::env::temp_dir().join(format!("sendwright-part-{}.txt", std::process::id()));
     std::fs::write(&path, "contenu").unwrap();
     let Body::Multipart(parts) = &mut request(&mut c, 1).body else { panic!() };
     parts.push(FormPart { name: "doc".into(), file: Some(path.display().to_string()), ..Default::default() });
@@ -476,7 +488,7 @@ collection:
 
 #[test]
 fn authentication_changes_are_sent_and_saved() {
-    use insomnia_lite::{edit::{inherited_auth, new_auth}, save::updated};
+    use sendwright::{edit::{inherited_auth, new_auth}, save::updated};
     let source = "type: collection.insomnia.rest/5.0
 name: C
 collection:
@@ -513,7 +525,7 @@ collection:
 
 #[test]
 fn tree_changes_are_saved() {
-    use insomnia_lite::{edit::new_auth, model::Node, save::Document};
+    use sendwright::{edit::new_auth, model::Node, save::Document};
     let source = "type: collection.insomnia.rest/5.0
 name: C
 collection:
@@ -525,7 +537,7 @@ collection:
       - { name: x, method: POST, url: x }
   - { name: ws, url: 'ws://h', meta: { id: ws-req_1, sortKey: 3 } }
 ";
-    let path = std::env::temp_dir().join(format!("insomnia-lite-tree-{}.yaml", std::process::id()));
+    let path = std::env::temp_dir().join(format!("sendwright-tree-{}.yaml", std::process::id()));
     std::fs::write(&path, source).unwrap();
     let (mut document, mut c) = Document::open(&path).unwrap();
     let names = |c: &Collection| {
@@ -586,7 +598,7 @@ collection:
 
 #[test]
 fn tree_is_sorted_for_display() {
-    use insomnia_lite::tree::Sort;
+    use sendwright::tree::Sort;
     let c = collection("collection:
   - { name: b, method: GET, url: a, meta: { id: req_b } }
   - { name: F, meta: { id: fld_1 }, children: [{ name: z, method: GET, url: a, meta: { id: req_z } }] }
@@ -596,7 +608,7 @@ fn tree_is_sorted_for_display() {
     prefs.set_used("file", "req_z", 20);
     prefs.set_used("file", "req_a", 10);
     prefs.set_sort(Sort::Recent);
-    let path = std::env::temp_dir().join(format!("insomnia-lite-sort-{}.json", std::process::id()));
+    let path = std::env::temp_dir().join(format!("sendwright-sort-{}.json", std::process::id()));
     prefs.save(&path).unwrap();
     let prefs = Preferences::load(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
@@ -607,8 +619,8 @@ fn tree_is_sorted_for_display() {
 
 #[test]
 fn sort_of_a_collection_becomes_the_sort_of_the_workspace() {
-    use insomnia_lite::tree::Sort;
-    let path = std::env::temp_dir().join(format!("insomnia-lite-old-sort-{}.json", std::process::id()));
+    use sendwright::tree::Sort;
+    let path = std::env::temp_dir().join(format!("sendwright-old-sort-{}.json", std::process::id()));
     let old = json!({ "workspace": ["a", "b"], "collections": { "a": {}, "b": { "sort": "name-desc" } } });
     std::fs::write(&path, old.to_string()).unwrap();
     let mut prefs = Preferences::load(&path).unwrap();
@@ -622,7 +634,7 @@ fn sort_of_a_collection_becomes_the_sort_of_the_workspace() {
 
 #[test]
 fn draft_uses_its_collection_without_being_saved() {
-    use insomnia_lite::{model::{Kind, Node}, save::updated};
+    use sendwright::{model::{Kind, Node}, save::updated};
     let source = "type: collection.insomnia.rest/5.0
 name: C
 collection:
@@ -642,7 +654,7 @@ environments: { name: Base, data: { host: 'http://127.0.0.1:1' } }
 
 #[test]
 fn folder_can_be_removed_without_its_content() {
-    use insomnia_lite::{model::Node, save::Document};
+    use sendwright::{model::Node, save::Document};
     let source = "type: collection.insomnia.rest/5.0
 collection:
   - { name: last, method: GET, url: a, meta: { id: req_l, sortKey: 5 } }
@@ -656,7 +668,7 @@ collection:
         children: [{ name: deep, method: GET, url: a, custom: 3, meta: { id: req_d } }]
   - { name: first, method: GET, url: a, meta: { id: req_f, sortKey: 1 } }
 ";
-    let path = std::env::temp_dir().join(format!("insomnia-lite-dissolve-{}.yaml", std::process::id()));
+    let path = std::env::temp_dir().join(format!("sendwright-dissolve-{}.yaml", std::process::id()));
     std::fs::write(&path, source).unwrap();
     let (mut document, mut c) = Document::open(&path).unwrap();
     let node = |c: &Collection, name: &str| c.nodes.iter().position(|n| n.name == name).unwrap();
@@ -686,9 +698,9 @@ collection:
 
 #[test]
 fn environments_are_managed_and_saved() {
-    use insomnia_lite::save::Document;
+    use sendwright::save::Document;
     let read = |path: &std::path::Path| serde_yaml_ng::from_str::<Value>(&std::fs::read_to_string(path).unwrap()).unwrap();
-    let folder = std::env::temp_dir().join(format!("insomnia-lite-envs-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("sendwright-envs-{}", std::process::id()));
     let (mut document, mut c) = Document::create(&folder, "Neuve").unwrap();
     assert_eq!((c.name.as_str(), c.envs.len(), c.nodes.len()), ("Neuve", 1, 0));
     // Une collection sans changement n'est pas réécrite autrement.
@@ -733,8 +745,8 @@ environments:
 
 #[test]
 fn history_keeps_the_last_runs() {
-    use insomnia_lite::history::{History, KEPT};
-    let root = std::env::temp_dir().join(format!("insomnia-lite-history-{}", std::process::id()));
+    use sendwright::history::{History, KEPT};
+    let root = std::env::temp_dir().join(format!("sendwright-history-{}", std::process::id()));
     let (_, outcome) = scripted("insomnia.environment.set('v', 1); console.log('avant\\nsuite')", "insomnia.test('ok', () => {})");
     let history = History::new(&root, "a.yaml", "req_1");
     assert!(history.entries().is_empty());
@@ -766,7 +778,7 @@ fn history_keeps_the_last_runs() {
 
 #[test]
 fn workspace_preferences_survive_a_restart() {
-    let folder = std::env::temp_dir().join(format!("insomnia-lite-workspace-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("sendwright-workspace-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let (path, known) = (folder.join("preferences.json"), folder.join("c.yaml").display().to_string());
     std::fs::write(&known, "").unwrap();

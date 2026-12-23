@@ -2,7 +2,7 @@
 use crate::look::{self, SharedScope};
 use gpui_kit::component::input::{InlineToken, Input, InputContent, InputEvent, InputState};
 use gpui_kit::*;
-use insomnia_lite::vars::tags;
+use sendwright::vars::tags;
 use std::ops::Range;
 
 /// Tient les pastilles à jour ; à conserver aussi longtemps que le champ.

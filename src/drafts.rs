@@ -8,7 +8,7 @@ use gpui_kit::component::{
     menu::{DropdownMenu as _, PopupMenuItem},
 };
 use gpui_kit::*;
-use insomnia_lite::model::{Kind, Node, Scripts};
+use sendwright::model::{Kind, Node, Scripts};
 
 const NAME: &str = "Nouvelle requête";
 

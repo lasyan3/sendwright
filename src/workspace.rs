@@ -1,7 +1,7 @@
 //! Espace de travail : collections ouvertes et enregistrement automatique.
 use crate::{Config, Key, LiteApp, Target, runs};
 use gpui_kit::*;
-use insomnia_lite::{
+use sendwright::{
     history::History,
     model::{Collection, Env, Kind},
     prefs::{self, OpenedRequest},

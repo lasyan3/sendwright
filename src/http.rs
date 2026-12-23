@@ -168,7 +168,7 @@ impl Default for Client {
             .allow_non_standard_methods(true)
             .max_redirects_will_error(false)
             .timeout_global(Some(Duration::from_secs(30)))
-            .user_agent(concat!("insomnia-lite/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("sendwright/", env!("CARGO_PKG_VERSION")))
             .tls_config(tls)
             .build()
             .new_agent();

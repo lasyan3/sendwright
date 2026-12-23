@@ -1,0 +1,19 @@
+Sendwright
+Copyright 2026 lasyan3
+
+This product is an independent reimplementation in Rust. It reads the export
+format of Insomnia, reproduces parts of its behavior and interface, and may
+contain portions adapted from it:
+
+  Insomnia (https://github.com/Kong/insomnia)
+  Copyright 2016-2023 Kong Inc.
+  Licensed under the Apache License, Version 2.0
+
+The collections in tests/fixtures are unmodified copies from Insomnia.
+Any adapted portions have been modified: they were rewritten in Rust or
+reduced to the subset needed here.
+
+Sendwright is not affiliated with, endorsed by or sponsored by Kong Inc.
+"Insomnia" and "Kong" are trademarks of Kong Inc.
+
+Licenses of the bundled libraries are in THIRD-PARTY-LICENSES.txt.

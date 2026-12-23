@@ -13,7 +13,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use insomnia_lite::{
+use sendwright::{
     model::{Kind, Node},
     pipeline::is_active,
     tree::Sort,
@@ -416,7 +416,7 @@ impl LiteApp {
                     .gap_2()
                     .px_1()
                     .child(img(self.icon.clone()).flex_none().size(px(22.)))
-                    .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).truncate().child("Insomnia Lite"))
+                    .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).truncate().child("Sendwright"))
                     .child(self.preferences(cx)),
             )
             // `Select` remplit la place disponible : sa hauteur est fixée pour laisser l'arbre s'afficher.

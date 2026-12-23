@@ -206,7 +206,7 @@ pub fn default_path() -> Option<PathBuf> {
     Some(folder()?.join("preferences.json"))
 }
 
-/// Données de l'application : `%APPDATA%\insomnia-lite` sous Windows, `~/.config/insomnia-lite` ailleurs.
+/// Données de l'application : `%APPDATA%\sendwright` sous Windows, `~/.config/sendwright` ailleurs.
 pub fn folder() -> Option<PathBuf> {
     let folder = |name| env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     let base = if cfg!(windows) {
@@ -214,5 +214,11 @@ pub fn folder() -> Option<PathBuf> {
     } else {
         folder("XDG_CONFIG_HOME").or_else(|| Some(folder("HOME")?.join(".config")))
     };
-    Some(base?.join("insomnia-lite"))
+    Some(folder_in(&base?))
+}
+
+/// Le dossier de l'ancien nom reste utilisé s'il existe : les préférences et l'historique dépendent du chemin des collections.
+pub fn folder_in(base: &Path) -> PathBuf {
+    let (current, former) = (base.join("sendwright"), base.join("insomnia-lite"));
+    if !current.exists() && former.is_dir() { former } else { current }
 }

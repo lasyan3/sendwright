@@ -1,4 +1,7 @@
-# Insomnia Lite (prototype)
+# Sendwright (prototype)
+
+> Independent project, not affiliated with, endorsed by or sponsored by Kong Inc.
+> "Insomnia" is a trademark of Kong Inc., mentioned here only to describe compatibility.
 
 Client HTTP natif en Rust et GPUI, sans Chromium, qui ouvre les collections Insomnia.
 
@@ -21,7 +24,7 @@ Dans Insomnia : exporter la collection au format **Insomnia v5** (YAML).
 
 - **Personal Workspace** : la racine de l'arbre contient toutes les collections, rouvertes au démarrage. Clic droit sur une collection pour ses
   environnements, son authentification, la renommer, afficher son fichier ou la retirer (avec ou sans suppression du fichier).
-  Une collection créée dans l'application est un fichier de `%APPDATA%\insomnia-lite\collections`.
+  Une collection créée dans l'application est un fichier de `%APPDATA%\sendwright\collections`.
 - **Environnements** : le bouton à côté de la liste permet d'ajouter, renommer, copier, supprimer et activer les sous-environnements de la
   collection affichée. Chaque collection retient son environnement actif.
 - **Historique** (sous la réponse) : les 20 derniers envois de chaque requête, avec réponse, console et tests ; un clic les réaffiche.
@@ -56,7 +59,7 @@ Dans Insomnia : exporter la collection au format **Insomnia v5** (YAML).
 ## Préférences
 
 Le bouton en forme d'engrenage (`Ctrl+,`) ouvre les préférences, enregistrées à chaque changement dans
-`%APPDATA%\insomnia-lite\preferences.json` (`~/.config/insomnia-lite/preferences.json` hors Windows) :
+`%APPDATA%\sendwright\preferences.json` (`~/.config/sendwright/preferences.json` hors Windows) :
 
 - `tabs` : `"vertical"` (par défaut) ou `"horizontal"`, disposition des requêtes ouvertes.
 - `response` : `"below"` (par défaut) ou `"beside"`, réponse sous la requête ou à sa droite.
@@ -75,7 +78,7 @@ Une question est posée si le fichier a été modifié ailleurs, ou en quittant 
 (par exemple un environnement au JSON invalide).
 Insomnia ne voit les changements qu'après une réimportation du fichier.
 
-L'historique est dans `%APPDATA%\insomnia-lite\history`, en clair : il peut contenir des jetons ou des données reçues. Seuls les 5 premiers Mo
+L'historique est dans `%APPDATA%\sendwright\history`, en clair : il peut contenir des jetons ou des données reçues. Seuls les 5 premiers Mo
 d'une réponse sont conservés. Supprimer une requête, ou le fichier d'une collection, efface son historique.
 
 ## Limites
@@ -97,3 +100,11 @@ d'une réponse sont conservés. Supprimer une requête, ou le fichier d'une coll
 `assets/icon/icon.svg` est l'icône d'origine ; `icon.ico` en est tiré (16 à 256 px) et `build.rs` l'intègre à l'exécutable.
 
 `assets/js/*.js` (hors `prelude.js`) sont les bibliothèques npm du même nom, regroupées avec esbuild.
+
+## License
+
+[Apache-2.0](LICENSE). See [NOTICE](NOTICE) for credits and [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt) for the
+licenses of the bundled libraries. Ship these three files with any binary.
+After changing dependencies, run `node tools/third-party-licenses.mjs`.
+
+Si `%APPDATA%\insomnia-lite` (ancien nom de l'application) existe et pas `%APPDATA%\sendwright`, il reste utilisé.
