@@ -3,6 +3,7 @@ name: Windows release build
 on:
   push:
     branches: [master]
+    tags: ['v*']
   pull_request:
     branches: [master]
   workflow_dispatch:
@@ -10,15 +11,17 @@ on:
 permissions:
   contents: read
 
-# A newer commit on the same pull request cancels the build in progress; builds of master all finish.
+# A newer commit on the same pull request cancels the build in progress; other builds all finish.
 concurrency:
-  group: windows-${{ github.event.pull_request.number || github.sha }}
+  group: windows-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.sha) }}
   cancel-in-progress: true
 
 jobs:
   build:
     runs-on: windows-latest
     timeout-minutes: 60
+    outputs:
+      name: ${{ steps.package.outputs.name }}
     env:
       CARGO_TERM_COLOR: always
     steps:
@@ -40,6 +43,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $version = (cargo metadata --no-deps --locked --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
+            throw "Tag $env:GITHUB_REF_NAME does not match version $version of Cargo.toml"
+          }
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item target/release/sendwright.exe, LICENSE, NOTICE, THIRD-PARTY-LICENSES.txt dist
           "name=sendwright-v$version-windows-x64" >> $env:GITHUB_OUTPUT
@@ -49,3 +55,25 @@ jobs:
           name: ${{ steps.package.outputs.name }}
           path: dist
           if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.name }}
+          path: ${{ needs.build.outputs.name }}
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NAME: ${{ needs.build.outputs.name }}
+        run: |
+          zip -r "$NAME.zip" "$NAME"
+          gh release create "$GITHUB_REF_NAME" "$NAME.zip" --verify-tag --title "Sendwright $GITHUB_REF_NAME" --generate-notes

@@ -100,6 +100,9 @@ the preferences, in the properties of the executable and in the `User-Agent` hea
 Every commit on `master` and every pull request to it runs the tests and builds the Windows release on GitHub
 (`.github/workflows/windows.yml`). The executable and its license files can be downloaded from the run's page, under "Artifacts".
 
+To publish a version, set it in `Cargo.toml`, commit, then push the matching tag (`git tag v0.1.0`, `git push origin v0.1.0`):
+the same workflow adds the zipped executable to a GitHub release.
+
 ## Code
 
 `src/model.rs` import · `src/render.rs` variables · `src/script.rs` and `assets/js/prelude.js` scripts ·
