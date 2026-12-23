@@ -26,7 +26,7 @@ Dans Insomnia : exporter la collection au format **Insomnia v5** (YAML).
   collection affichée. Chaque collection retient son environnement actif.
 - **Historique** (sous la réponse) : les 20 derniers envois de chaque requête, avec réponse, console et tests ; un clic les réaffiche.
 - Les requêtes ouvertes sont des onglets, verticaux à droite ou horizontaux en haut selon les préférences ; chacun garde sa dernière réponse. Clic du milieu ou `Ctrl+W` pour fermer,
-  double clic pour renommer.
+  double clic pour renommer. Ils sont rouverts au démarrage, sauf les requêtes non enregistrées.
 - Les onglets sont regroupés par collection, sous son nom. Une pastille de la même teinte accompagne ce nom
   et la collection dans l'arbre.
 - **Requête non enregistrée** : `Ctrl+N`, ou le bouton « + » des onglets, ouvre une requête en italique, qui s'envoie sans être ajoutée au
@@ -59,6 +59,7 @@ Le bouton en forme d'engrenage (`Ctrl+,`) ouvre les préférences, enregistrées
 - `response` : `"below"` (par défaut) ou `"beside"`, réponse sous la requête ou à sa droite.
 - `environment` : `"json"` (par défaut) ou `"table"`, affichage de l'environnement.
 - `workspace` : fichiers des collections, dans leur ordre d'ajout.
+- `opened` : requêtes ouvertes, dans l'ordre des onglets ; `shown` désigne celle affichée.
 - `sort` : tri de l'arborescence (`"manual"` par défaut, `"name-asc"`, `"name-desc"` ou `"recent"`).
 - `collections` : pour chaque fichier, l'environnement actif, l'état replié et la date du dernier envoi de chaque requête.
 

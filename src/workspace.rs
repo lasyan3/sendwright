@@ -4,7 +4,7 @@ use gpui_kit::*;
 use insomnia_lite::{
     history::History,
     model::{Collection, Env, Kind},
-    prefs,
+    prefs::{self, OpenedRequest},
     save::Document,
 };
 use std::{
@@ -80,18 +80,66 @@ pub fn history_root() -> Option<PathBuf> {
 }
 
 impl LiteApp {
-    /// Rouvre les collections de la dernière session, puis le fichier passé en argument.
+    /// Rouvre les collections et les requêtes de la dernière session, puis le fichier passé en argument.
     pub fn load_workspace(&mut self, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         for path in self.prefs.workspace() {
             self.add_book(Book::open(Path::new(&path)));
         }
         self.rebuild_rows();
+        let shown = self.restore_opened();
+        if let Some(key) = shown.or_else(|| self.startup_request().filter(|_| path.is_none())) {
+            self.select(key, window, cx);
+        }
         if let Some(path) = path {
             self.open_files(vec![path], window, cx);
-        } else if let Some(key) = self.startup_request() {
-            self.select(key, window, cx);
         } else if self.shown.is_empty() {
             self.message = Some("Crée une collection ou ouvre un export Insomnia v5 (.yaml) pour commencer.".into());
+        }
+    }
+
+    /// Remet les onglets de la dernière session et donne la requête à afficher. Celles qui n'existent plus sont ignorées.
+    fn restore_opened(&mut self) -> Option<Key> {
+        let mut shown = None;
+        for saved in self.prefs.opened() {
+            let Some(book) = self.shown.iter().copied().find(|i| self.books[*i].path == saved.collection) else { continue };
+            let nodes = &self.books[book].collection.nodes;
+            let found = nodes.iter().position(|n| n.id == saved.request && matches!(n.kind, Kind::Request(_)));
+            let Some(key) = found.map(|node| Key { book, node }) else { continue };
+            if !self.opened.contains(&key) {
+                self.opened.push(key);
+            }
+            if saved.shown {
+                shown = Some(key);
+            }
+        }
+        self.group_opened();
+        shown.or(self.opened.last().copied())
+    }
+
+    /// Retient les requêtes ouvertes si elles ont changé. Les brouillons, absents de tout fichier, n'en font pas partie.
+    pub fn remember_opened(&mut self, cx: &mut Context<Self>) {
+        // Un fichier de préférences illisible n'est remplacé que sur un choix de l'utilisateur.
+        if !self.prefs_readable {
+            return;
+        }
+        let shown = self.key().or(self.back);
+        let saved = self.prefs.opened();
+        let mut opened: Vec<OpenedRequest> = self
+            .opened
+            .iter()
+            .filter(|key| !self.is_draft(**key))
+            .map(|key| OpenedRequest {
+                collection: self.books[key.book].path.clone(),
+                request: self.node(*key).id.clone(),
+                shown: Some(*key) == shown,
+            })
+            .collect();
+        // Une collection illisible pour l'instant, sur un disque débranché par exemple, garde ses onglets pour la prochaine fois.
+        let unread = |path: &str| self.shown.iter().any(|i| self.books[*i].document.is_none() && self.books[*i].path == path);
+        opened.extend(saved.iter().filter(|o| unread(&o.collection)).map(|o| OpenedRequest { shown: false, ..o.clone() }));
+        if opened != saved {
+            self.prefs.set_opened(&opened);
+            self.save_prefs(cx);
         }
     }
 
@@ -173,12 +221,13 @@ impl LiteApp {
         cx.notify();
     }
 
-    /// Affiche la première requête d'une collection, si aucune n'y est déjà affichée.
+    /// Affiche une requête d'une collection, de préférence déjà ouverte, si aucune n'y est déjà affichée.
     fn show_book(&mut self, book: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.current == book && self.selected.is_some() {
             return;
         }
-        match self.first_request(book) {
+        let opened = self.opened.iter().copied().find(|key| key.book == book);
+        match opened.or_else(|| self.first_request(book)) {
             Some(key) => self.select(key, window, cx),
             None => {
                 if self.leave_config(window, cx) {

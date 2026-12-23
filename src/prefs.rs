@@ -29,6 +29,16 @@ pub enum ResponseLayout {
     Beside,
 }
 
+/// Requête ouverte, retrouvée au prochain démarrage.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenedRequest {
+    /// Chemin du fichier de sa collection.
+    pub collection: String,
+    pub request: String,
+    /// C'est celle qui est affichée.
+    pub shown: bool,
+}
+
 #[derive(Default)]
 pub struct Preferences {
     pub tabs: TabLayout,
@@ -104,6 +114,33 @@ impl Preferences {
 
     pub fn set_workspace(&mut self, paths: &[String]) {
         self.source.insert("workspace".into(), json!(paths));
+    }
+
+    /// Requêtes ouvertes, dans l'ordre des onglets.
+    pub fn opened(&self) -> Vec<OpenedRequest> {
+        let saved = self.source.get("opened").and_then(Value::as_array);
+        let text = |v: &Value| v.as_str().map(str::to_owned);
+        saved
+            .into_iter()
+            .flatten()
+            .filter_map(|o| {
+                Some(OpenedRequest { collection: text(&o["collection"])?, request: text(&o["request"])?, shown: o["shown"] == true })
+            })
+            .collect()
+    }
+
+    pub fn set_opened(&mut self, opened: &[OpenedRequest]) {
+        let opened: Vec<Value> = opened
+            .iter()
+            .map(|o| {
+                let mut saved = json!({ "collection": o.collection, "request": o.request });
+                if o.shown {
+                    saved["shown"] = json!(true);
+                }
+                saved
+            })
+            .collect();
+        self.source.insert("opened".into(), json!(opened));
     }
 
     /// Identifiant du sous-environnement actif d'une collection ; vide pour l'environnement de base.

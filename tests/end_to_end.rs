@@ -348,6 +348,24 @@ fn preferences_survive_a_restart() {
 }
 
 #[test]
+fn opened_requests_survive_a_restart() {
+    use insomnia_lite::prefs::OpenedRequest;
+    let path = std::env::temp_dir().join(format!("insomnia-lite-opened-{}.json", std::process::id()));
+    let opened = |request: &str, shown| OpenedRequest { collection: "a".into(), request: request.into(), shown };
+    let all = [opened("req_2", false), opened("req_1", true)];
+    let mut prefs = Preferences::default();
+    assert!(prefs.opened().is_empty());
+    prefs.set_opened(&all);
+    prefs.save(&path).unwrap();
+    assert_eq!(Preferences::load(&path).unwrap().opened(), all);
+
+    // Une entrée inexploitable n'empêche pas de lire les autres.
+    std::fs::write(&path, r#"{ "opened": [1, { "collection": "a" }, { "collection": "a", "request": "req_2" }] }"#).unwrap();
+    assert_eq!(Preferences::load(&path).unwrap().opened(), all[..1]);
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
 fn url_query_is_imported_as_parameters() {
     use insomnia_lite::{edit::split_query, vars::Scope};
     let split = |url: &str, decode| {
