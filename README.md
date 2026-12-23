@@ -3,103 +3,104 @@
 > Independent project, not affiliated with, endorsed by or sponsored by Kong Inc.
 > "Insomnia" is a trademark of Kong Inc., mentioned here only to describe compatibility.
 
-Client HTTP natif en Rust et GPUI, sans Chromium, qui ouvre les collections Insomnia.
+The goal of Sendwright is to be a lightweight, fast HTTP client: a native application in Rust and GPUI, without Chromium,
+that opens Insomnia collections.
 
 ```powershell
-cargo run --release -- "C:\chemin\export.yaml"
+cargo run --release -- "C:\path\to\export.yaml"
 ```
 
-Le fichier s'ajoute aux collections déjà ouvertes ; on peut aussi utiliser « Ouvrir… » (Ctrl+O) ou « Nouvelle collection ». `Ctrl+Entrée` envoie la requête.
-Dans Insomnia : exporter la collection au format **Insomnia v5** (YAML).
+The file is added to the collections already open; you can also use "Open…" (Ctrl+O) or "New collection". `Ctrl+Enter` sends the request.
+In Insomnia, export the collection in the **Insomnia v5** format (YAML).
 
-## Pris en charge
+## Supported
 
-- Collections et dossiers, sous-environnements, cascade base → sous-environnement → dossiers.
-- Variables `{{ _.nom }}` ; en-têtes et authentification hérités (Basic, Bearer, clé d'API).
-- Corps texte/JSON, formulaire, multipart et fichier ; redirections ; cookies de session ; certificats du magasin Windows.
-- Scripts `insomnia.*` / `pm.*` avant et après la requête (QuickJS) : environnements, `request`, `response`,
-  `test`, `expect`, `sendRequest`, et `require` de chai, lodash, crypto-js, uuid, moment.
+- Collections and folders, sub-environments, base → sub-environment → folders cascade.
+- `{{ _.name }}` variables; inherited headers and authentication (Basic, Bearer, API key).
+- Text/JSON, form, multipart and file bodies; redirects; session cookies; certificates from the Windows store.
+- `insomnia.*` / `pm.*` scripts before and after the request (QuickJS): environments, `request`, `response`,
+  `test`, `expect`, `sendRequest`, and `require` for chai, lodash, crypto-js, uuid, moment.
 
 ## Interface
 
-- **Personal Workspace** : la racine de l'arbre contient toutes les collections, rouvertes au démarrage. Clic droit sur une collection pour ses
-  environnements, son authentification, la renommer, afficher son fichier ou la retirer (avec ou sans suppression du fichier).
-  Une collection créée dans l'application est un fichier de `%APPDATA%\sendwright\collections`.
-- **Environnements** : le bouton à côté de la liste permet d'ajouter, renommer, copier, supprimer et activer les sous-environnements de la
-  collection affichée. Chaque collection retient son environnement actif.
-- **Historique** (sous la réponse) : les 20 derniers envois de chaque requête, avec réponse, console et tests ; un clic les réaffiche.
-- Les requêtes ouvertes sont des onglets, verticaux à droite ou horizontaux en haut selon les préférences ; chacun garde sa dernière réponse. Clic du milieu ou `Ctrl+W` pour fermer,
-  double clic pour renommer. Ils sont rouverts au démarrage, sauf les requêtes non enregistrées.
-- Les onglets sont regroupés par collection, sous son nom. Une pastille de la même teinte accompagne ce nom
-  et la collection dans l'arbre.
-- **Requête non enregistrée** : `Ctrl+N`, ou le bouton « + » des onglets, ouvre une requête en italique, qui s'envoie sans être ajoutée au
-  fichier. Elle utilise l'environnement, les en-têtes et l'authentification de la collection affichée. « Enregistrer dans » choisit sa collection et son dossier ;
-  `Ctrl+S` la met à la racine de sa collection. Elle n'a pas d'historique, et une question est posée avant de la perdre.
-- Plusieurs requêtes peuvent être envoyées en même temps ; un indicateur tourne sur leur onglet. Fermer l'onglet n'interrompt pas l'envoi :
-  sa réponse va dans l'historique. Pendant un envoi, sa requête ne peut pas être supprimée, ni sa collection retirée ou rechargée,
-  et les environnements de celle-ci ne peuvent pas être ajoutés ou supprimés.
-- L'application suit le réglage clair ou sombre du système : thème Clarté en clair, Veilleuse en sombre.
-- Dans l'arbre, un dossier a un bandeau, un nom en gras et son nombre de requêtes.
-- Les variables sont en violet (en ambre en mode sombre), ou en rouge si elles sont introuvables. Le survol affiche leur valeur et leur provenance ;
-  un clic sur une variable de l'URL permet de la modifier.
-- **Paramètres** : aperçu de l'URL envoyée (hors scripts et authentification) avec bouton de copie, import des paramètres
-  écrits dans l'URL, modification en tableau ou en bloc (une ligne par entrée).
-- **Corps** : formulaire multipart ou URL encodé, GraphQL, JSON, XML, YAML, EDN, texte, fichier ou aucun.
-  Changer de type met à jour l'en-tête `Content-Type` ; une question est posée si le contenu ne peut pas être converti.
-- **Auth** : clé d'API, Basic, Bearer, héritée du parent ou aucune.
-- **En-têtes** : en tableau ou en bloc. **Scripts** : avant la requête et après la réponse.
-- **Env.** : en JSON ou en tableau, où chaque valeur est du texte ou du JSON (nombre, liste, objet…).
-- **Menu de gauche** : clic droit, ou bouton « … » au survol, pour ajouter, renommer, copier ou supprimer.
-  Supprimer un dossier peut garder son contenu, déplacé au-dessus. Un double clic sur une requête la renomme.
-  Les collections et les dossiers ont leur authentification, dont les requêtes héritent.
-  Le tri se règle dans le menu de « Personal Workspace » et vaut pour toutes les collections, elles-mêmes comprises. Il ne change que
-  l'affichage : ordre du fichier, nom, ou dernières requêtes envoyées d'abord. L'arbre se déplie et défile jusqu'à la requête affichée.
-- Un point ou un nombre signale les onglets qui contiennent des données (entrées désactivées non comptées).
+- **Personal Workspace**: the root of the tree holds all the collections, reopened at startup. Right-click a collection for its
+  environments, its authentication, to rename it, show its file or remove it (with or without deleting the file).
+  A collection created in the application is a file in `%APPDATA%\sendwright\collections`.
+- **Environments**: the button next to the list adds, renames, copies, deletes and activates the sub-environments of the
+  shown collection. Each collection remembers its active environment.
+- **History** (below the response): the last 20 runs of each request, with response, console and tests; click one to show it again.
+- Open requests are tabs, vertical on the right or horizontal on top depending on the preferences; each keeps its last response. Middle-click or `Ctrl+W` to close,
+  double-click to rename. They are reopened at startup, except unsaved requests.
+- Tabs are grouped by collection, under its name. A dot of the same tint marks that name
+  and the collection in the tree.
+- **Unsaved request**: `Ctrl+N`, or the "+" button of the tabs, opens a request in italics that can be sent without being added to the
+  file. It uses the environment, headers and authentication of the shown collection. "Save to" chooses its collection and folder;
+  `Ctrl+S` puts it at the root of its collection. It has no history, and a question is asked before losing it.
+- Several requests can be sent at the same time; an indicator spins on their tab. Closing the tab does not stop the request:
+  its response goes to the history. While a request is being sent it cannot be deleted, nor can its collection be removed or reloaded,
+  and that collection's environments cannot be added or deleted.
+- The application follows the light or dark setting of the system: Daylight theme in light mode, Nightlight in dark mode.
+- In the tree, a folder has a band, a bold name and its number of requests.
+- Variables are purple (amber in dark mode), or red if they are not found. Hovering shows their value and origin;
+  clicking a variable in the URL edits it.
+- **Params**: preview of the URL sent (without scripts and authentication) with a copy button, import of the parameters
+  written in the URL, table or bulk editing (one line per entry).
+- **Body**: multipart or URL-encoded form, GraphQL, JSON, XML, YAML, EDN, text, file or none.
+  Changing the type updates the `Content-Type` header; a question is asked if the content cannot be converted.
+- **Auth**: API key, Basic, Bearer, inherited from the parent or none.
+- **Headers**: as a table or in bulk. **Scripts**: pre-request and after response.
+- **Env.**: as JSON or as a table, where each value is text or JSON (number, list, object…).
+- **Left menu**: right-click, or the "…" button on hover, to add, rename, copy or delete.
+  Deleting a folder can keep its content, moved one level up. Double-clicking a request renames it.
+  Collections and folders have their own authentication, which their requests inherit.
+  Sorting is set in the "Personal Workspace" menu and applies to all collections, themselves included. It only changes the
+  display: file order, name, or most recently sent requests first. The tree expands and scrolls to the shown request.
+- A dot or a number marks the tabs that contain data (disabled entries are not counted).
 
-## Préférences
+## Preferences
 
-Le bouton en forme d'engrenage (`Ctrl+,`) ouvre les préférences, enregistrées à chaque changement dans
-`%APPDATA%\sendwright\preferences.json` (`~/.config/sendwright/preferences.json` hors Windows) :
+The gear button (`Ctrl+,`) opens the preferences, saved on every change in
+`%APPDATA%\sendwright\preferences.json` (`~/.config/sendwright/preferences.json` outside Windows):
 
-- `tabs` : `"vertical"` (par défaut) ou `"horizontal"`, disposition des requêtes ouvertes.
-- `response` : `"below"` (par défaut) ou `"beside"`, réponse sous la requête ou à sa droite.
-- `environment` : `"json"` (par défaut) ou `"table"`, affichage de l'environnement.
-- `workspace` : fichiers des collections, dans leur ordre d'ajout.
-- `opened` : requêtes ouvertes, dans l'ordre des onglets ; `shown` désigne celle affichée.
-- `sort` : tri de l'arborescence (`"manual"` par défaut, `"name-asc"`, `"name-desc"` ou `"recent"`).
-- `collections` : pour chaque fichier, l'environnement actif, l'état replié et la date du dernier envoi de chaque requête.
+- `tabs`: `"vertical"` (default) or `"horizontal"`, layout of the open requests.
+- `response`: `"below"` (default) or `"beside"`, response below the request or to its right.
+- `environment`: `"json"` (default) or `"table"`, how the environment is shown.
+- `workspace`: collection files, in the order they were added.
+- `opened`: open requests, in tab order; `shown` marks the one on screen.
+- `sort`: tree sorting (`"manual"` by default, `"name-asc"`, `"name-desc"` or `"recent"`).
+- `collections`: for each file, the active environment, the collapsed state and when each request was last sent.
 
-## Enregistrement
+## Saving
 
-Chaque modification est enregistrée dans le fichier de sa collection une demi-seconde après la dernière saisie, variables modifiées
-par les scripts comprises (donc aussi les jetons qu'ils y placent). L'état s'affiche sous l'arbre ; `Ctrl+S` enregistre aussitôt.
-Les champs que le prototype ne connaît pas sont conservés ; les commentaires et la mise en forme YAML ne le sont pas.
-Une question est posée si le fichier a été modifié ailleurs, ou en quittant si quelque chose n'a pas pu être enregistré
-(par exemple un environnement au JSON invalide).
-Insomnia ne voit les changements qu'après une réimportation du fichier.
+Each change is saved to its collection's file half a second after the last input, including variables changed
+by scripts (and so any tokens they store there). The status shows below the tree; `Ctrl+S` saves at once.
+Fields unknown to the prototype are kept; YAML comments and formatting are not.
+A question is asked if the file was changed elsewhere, or on quitting if something could not be saved
+(for example an environment with invalid JSON).
+Insomnia only sees the changes after the file is imported again.
 
-L'historique est dans `%APPDATA%\sendwright\history`, en clair : il peut contenir des jetons ou des données reçues. Seuls les 5 premiers Mo
-d'une réponse sont conservés. Supprimer une requête, ou le fichier d'une collection, efface son historique.
+The history is in `%APPDATA%\sendwright\history`, unencrypted: it can contain tokens or received data. Only the first 5 MB
+of a response are kept. Deleting a request, or the file of a collection, clears its history.
 
-## Limites
+## Limitations
 
-- Les requêtes et les dossiers ne peuvent pas être déplacés ; seules les requêtes peuvent être copiées.
-- Les environnements globaux ne sont pas lus. Un envoi en cours ne peut pas être annulé.
-- L'historique ne garde pas le corps ni les en-têtes envoyés.
-- Les balises `{% … %}` d'Insomnia (`response`, `uuid`, `now`…), OAuth, Digest, NTLM, AWS et les certificats clients
-  ne sont pas pris en charge : l'envoi échoue avec un message, sauf les certificats clients, qui sont ignorés.
-- Un en-tête redéfini plus près de la requête remplace celui du parent ; Insomnia joint certaines valeurs par une virgule.
-- L'affichage d'une réponse est limité à 5 Mo.
+- Requests and folders cannot be moved; only requests can be copied.
+- Global environments are not read. A request being sent cannot be cancelled.
+- The history does not keep the body or headers that were sent.
+- Insomnia `{% … %}` tags (`response`, `uuid`, `now`…), OAuth, Digest, NTLM, AWS and client certificates
+  are not supported: sending fails with a message, except for client certificates, which are ignored.
+- A header redefined closer to the request replaces the parent's; Insomnia joins some values with a comma.
+- The display of a response is limited to 5 MB.
 
 ## Code
 
-`src/model.rs` import · `src/render.rs` variables · `src/script.rs` et `assets/js/prelude.js` scripts ·
-`src/save.rs` enregistrement · `src/history.rs` historique · `src/prefs.rs` préférences · `src/tree.rs` arborescence et tri · `src/edit.rs` types de corps, authentification et import d'URL · `src/http.rs` envoi · `src/pipeline.rs` déroulé · `src/vars.rs` valeur des variables affichées ·
-`src/main.rs` interface · `src/workspace.rs` collections et enregistrement automatique · `src/environments.rs` environnements · `src/runs.rs` envoi et historique · `src/drafts.rs` requêtes non enregistrées · `src/sidebar.rs` menu de gauche · `src/table.rs` tableau nom / valeur · `src/input.rs` champs à variables · `src/look.rs` pastilles, icônes et indicateurs · `src/theme.rs` et `assets/theme.json` thème et panneaux · `tests/end_to_end.rs` tests.
+`src/model.rs` import · `src/render.rs` variables · `src/script.rs` and `assets/js/prelude.js` scripts ·
+`src/save.rs` saving · `src/history.rs` history · `src/prefs.rs` preferences · `src/tree.rs` tree and sorting · `src/edit.rs` body types, authentication and URL import · `src/http.rs` sending · `src/pipeline.rs` steps of a run · `src/vars.rs` value of the displayed variables ·
+`src/main.rs` interface · `src/workspace.rs` collections and autosave · `src/environments.rs` environments · `src/runs.rs` sending and history · `src/drafts.rs` unsaved requests · `src/sidebar.rs` left menu · `src/table.rs` name / value table · `src/input.rs` fields with variables · `src/look.rs` badges, icons and indicators · `src/theme.rs` and `assets/theme.json` theme and panels · `tests/end_to_end.rs` tests.
 
-`assets/icon/icon.svg` est l'icône d'origine ; `icon.ico` en est tiré (16 à 256 px) et `build.rs` l'intègre à l'exécutable.
+`assets/icon/icon.svg` is the original icon; `icon.ico` is made from it (16 to 256 px) and `build.rs` embeds it in the executable.
 
-`assets/js/*.js` (hors `prelude.js`) sont les bibliothèques npm du même nom, regroupées avec esbuild.
+`assets/js/*.js` (except `prelude.js`) are the npm libraries of the same name, bundled with esbuild.
 
 ## License
 
@@ -107,4 +108,4 @@ d'une réponse sont conservés. Supprimer une requête, ou le fichier d'une coll
 licenses of the bundled libraries. Ship these three files with any binary.
 After changing dependencies, run `node tools/third-party-licenses.mjs`.
 
-Si `%APPDATA%\insomnia-lite` (ancien nom de l'application) existe et pas `%APPDATA%\sendwright`, il reste utilisé.
+If `%APPDATA%\insomnia-lite` (the application's former name) exists and `%APPDATA%\sendwright` does not, it stays in use.

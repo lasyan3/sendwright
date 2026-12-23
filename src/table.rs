@@ -1,4 +1,4 @@
-//! Tableau nom / valeur : paramètres d'URL, en-têtes, formulaires et variables d'environnement.
+//! Name / value table: URL parameters, headers, forms and environment variables.
 use crate::{input, look::SharedScope};
 use gpui_kit::component::{
     ActiveTheme as _, IconName, Sizable as _,
@@ -13,26 +13,26 @@ use gpui_kit::*;
 use sendwright::model::{FormPart, Vars};
 use serde_json::Value;
 
-/// Émis après chaque modification faite par l'utilisateur.
+/// Emitted after each change made by the user.
 pub struct Edited;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Content {
-    /// Texte, avec une case pour désactiver l'entrée.
+    /// Text, with a checkbox to disable the entry.
     Pairs,
-    /// Comme `Pairs`, chaque entrée pouvant être un fichier.
+    /// Like `Pairs`, but each entry can be a file.
     Files,
-    /// Variables : texte ou valeur JSON, toujours actives.
+    /// Variables: text or JSON value, always active.
     Variables,
 }
 
 struct Row {
     id: usize,
     part: FormPart,
-    /// La valeur est du JSON (nombre, booléen, liste, objet) et non du texte.
+    /// The value is JSON (number, boolean, list, object) and not text.
     json: bool,
     name: Entity<InputState>,
-    /// Valeur, ou chemin si l'entrée est un fichier.
+    /// Value, or path if the entry is a file.
     value: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
@@ -68,7 +68,7 @@ impl Table {
         }
     }
 
-    /// Variables du tableau, ou raison pour laquelle elles sont invalides.
+    /// Variables of the table, or why they are invalid.
     pub fn vars(&self) -> Result<Vars, String> {
         let mut vars = Vars::new();
         for row in &self.rows {
@@ -77,26 +77,26 @@ impl Table {
                 continue;
             }
             if name.is_empty() {
-                return Err(format!("la valeur « {value} » n'a pas de nom"));
+                return Err(format!("the value “{value}” has no name"));
             }
             let value = match row.json {
-                true => serde_json::from_str(value).map_err(|_| format!("la valeur de « {name} » n'est pas du JSON valide"))?,
+                true => serde_json::from_str(value).map_err(|_| format!("the value of “{name}” is not valid JSON"))?,
                 false => Value::String(value.clone()),
             };
             if vars.insert(name.clone(), value).is_some() {
-                return Err(format!("« {name} » est défini deux fois"));
+                return Err(format!("“{name}” is defined twice"));
             }
         }
         Ok(vars)
     }
 
-    /// Entrées du tableau, sauf les lignes laissées vides.
+    /// Entries of the table, except rows left empty.
     pub fn parts(&self) -> Vec<FormPart> {
         let blank = |p: &FormPart| p.name.is_empty() && p.value.is_empty() && p.file.as_ref().is_none_or(String::is_empty);
         self.rows.iter().map(|r| &r.part).filter(|p| !blank(p)).cloned().collect()
     }
 
-    /// Réaffiche les pastilles, dont la valeur a pu changer.
+    /// Refreshes the chips, whose value may have changed.
     pub fn refresh(&self, cx: &mut App) {
         for state in self.rows.iter().flat_map(|r| [&r.name, &r.value]) {
             state.update(cx, |_, cx| cx.notify());
@@ -106,9 +106,9 @@ impl Table {
     fn add(&mut self, part: FormPart, json: bool, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.next_id;
         self.next_id += 1;
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("nom").default_value(part.name.clone()));
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder("name").default_value(part.name.clone()));
         let shown = part.file.clone().unwrap_or_else(|| part.value.clone());
-        let value = cx.new(|cx| InputState::new(window, cx).placeholder("valeur").default_value(shown));
+        let value = cx.new(|cx| InputState::new(window, cx).placeholder("value").default_value(shown));
         let mut subscriptions = vec![];
         for (state, is_name) in [(&name, true), (&value, false)] {
             input::mark(state, cx);
@@ -135,7 +135,7 @@ impl Table {
         }
     }
 
-    /// Passe une entrée de texte à fichier, ou l'inverse.
+    /// Switches an entry from text to file, or back.
     fn toggle_file(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.edit(id, cx, |part| part.file = if part.file.is_some() { None } else { Some(String::new()) });
         self.show_value(id, window, cx);
@@ -183,7 +183,7 @@ impl Table {
                 el.child(
                     Checkbox::new(("enabled", id))
                         .checked(!row.part.disabled)
-                        .tooltip("Envoyer cette entrée")
+                        .tooltip("Send this entry")
                         .on_change(cx.listener(move |this, on: &bool, _, cx| this.edit(id, cx, |p| p.disabled = !*on))),
                 )
             })
@@ -191,26 +191,26 @@ impl Table {
             .child(div().flex_1().min_w_0().when(row.part.disabled, |el| el.opacity(0.5)).child(input::view(&row.value, &self.scope).small()))
             .when(file, |el| {
                 el.child(
-                    Button::new(("choose", id)).small().icon(IconName::FolderOpen).tooltip("Choisir un fichier")
+                    Button::new(("choose", id)).small().icon(IconName::FolderOpen).tooltip("Choose a file")
                         .on_click(cx.listener(move |this, _, window, cx| this.choose_file(id, window, cx))),
                 )
             })
             .when(self.content == Content::Variables, |el| {
                 el.child(
-                    Button::new(("json", id)).ghost().small().w(px(62.)).label(if row.json { "JSON" } else { "Texte" })
-                        .tooltip("Changer le type de la valeur")
+                    Button::new(("json", id)).ghost().small().w(px(62.)).label(if row.json { "JSON" } else { "Text" })
+                        .tooltip("Change the value type")
                         .on_click(cx.listener(move |this, _, _, cx| this.toggle_json(id, cx))),
                 )
             })
             .when(self.content == Content::Files, |el| {
                 el.child(
-                    Button::new(("kind", id)).ghost().small().w(px(62.)).label(if file { "Fichier" } else { "Texte" })
-                        .tooltip("Changer le type de l'entrée")
+                    Button::new(("kind", id)).ghost().small().w(px(62.)).label(if file { "File" } else { "Text" })
+                        .tooltip("Change the entry type")
                         .on_click(cx.listener(move |this, _, window, cx| this.toggle_file(id, window, cx))),
                 )
             })
             .child(
-                Button::new(("delete", id)).ghost().small().icon(IconName::Close).tooltip("Supprimer").on_click(cx.listener(
+                Button::new(("delete", id)).ghost().small().icon(IconName::Close).tooltip("Delete").on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.rows.retain(|r| r.id != id);
                         cx.emit(Edited);
@@ -222,7 +222,7 @@ impl Table {
 }
 
 pub fn one_file() -> PathPromptOptions {
-    PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Choisir".into()) }
+    PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Choose".into()) }
 }
 
 impl Render for Table {
@@ -233,10 +233,10 @@ impl Render for Table {
             .size_full()
             .gap_1()
             .overflow_y_scroll()
-            .when(rows.is_empty(), |el| el.child(div().text_sm().text_color(cx.theme().muted_foreground).child("Aucune entrée.")))
+            .when(rows.is_empty(), |el| el.child(div().text_sm().text_color(cx.theme().muted_foreground).child("No entries.")))
             .children(rows)
             .child(
-                h_flex().flex_none().child(Button::new("add").ghost().small().icon(IconName::Plus).label("Ajouter").on_click(cx.listener(
+                h_flex().flex_none().child(Button::new("add").ghost().small().icon(IconName::Plus).label("Add").on_click(cx.listener(
                     |this, _, window, cx| {
                         this.add(FormPart::default(), false, window, cx);
                         if let Some(row) = this.rows.last() {

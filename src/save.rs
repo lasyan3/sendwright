@@ -1,5 +1,5 @@
-//! Enregistrement dans l'export d'origine : seules les valeurs modifiées changent,
-//! les champs inconnus du prototype sont conservés.
+//! Saves into the original export: only edited values change,
+//! fields unknown to the prototype are kept.
 use crate::model::{Body, Collection, Env, FormPart, Kind, Node, Pair, Request, Vars, new_id};
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
@@ -11,7 +11,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-/// Fichier ouvert et son contenu au dernier chargement ou enregistrement.
+/// Open file and its content at the last load or save.
 #[derive(Clone)]
 pub struct Document {
     pub path: PathBuf,
@@ -20,22 +20,22 @@ pub struct Document {
 
 impl Document {
     pub fn open(path: &Path) -> Result<(Self, Collection)> {
-        let source = std::fs::read_to_string(path).with_context(|| format!("lecture de {}", path.display()))?;
+        let source = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         let collection = Collection::parse(&source)?;
-        // Un lien symbolique est suivi, pour ne pas le remplacer par un fichier à l'enregistrement.
+        // A symbolic link is followed, so that saving does not replace it with a file.
         let path = std::fs::canonicalize(path)?;
         Ok((Self { path, source: source.into() }, collection))
     }
 
-    /// Crée une collection vide dans un nouveau fichier du dossier `folder`.
+    /// Creates an empty collection in a new file of `folder`.
     pub fn create(folder: &Path, name: &str) -> Result<(Self, Collection)> {
-        std::fs::create_dir_all(folder).with_context(|| format!("création de {}", folder.display()))?;
+        std::fs::create_dir_all(folder).with_context(|| format!("creating {}", folder.display()))?;
         let path = folder.join(format!("{}.yaml", new_id("collection")));
         replace_file(&path, &blank(name)?)?;
         Self::open(&path)
     }
 
-    /// Vrai si le fichier a été modifié ou supprimé par un autre programme.
+    /// True if another program changed or deleted the file.
     pub fn changed_on_disk(&self) -> bool {
         std::fs::read(&self.path).map_or(true, |bytes| bytes != self.source.as_bytes())
     }
@@ -50,7 +50,7 @@ impl Document {
     }
 }
 
-/// Texte d'une nouvelle collection vide.
+/// Text of a new empty collection.
 fn blank(name: &str) -> Result<String> {
     let now = now()?;
     let meta = |prefix| json!({ "id": new_id(prefix), "created": now, "modified": now });
@@ -68,7 +68,7 @@ fn now() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64)
 }
 
-/// Écriture à côté puis remplacement : une coupure ne laisse jamais un fichier tronqué.
+/// Writes alongside then replaces: an interruption never leaves a truncated file.
 pub(crate) fn replace_file(path: &Path, text: &str) -> Result<()> {
     let mut temporary = path.to_path_buf().into_os_string();
     temporary.push(format!(".{}.tmp", std::process::id()));
@@ -77,12 +77,12 @@ pub(crate) fn replace_file(path: &Path, text: &str) -> Result<()> {
         .and_then(|_| std::fs::rename(&temporary, path));
     if let Err(e) = written {
         let _ = std::fs::remove_file(&temporary);
-        return Err(e).with_context(|| format!("écriture de {}", path.display()));
+        return Err(e).with_context(|| format!("writing {}", path.display()));
     }
     Ok(())
 }
 
-/// Texte de l'export `source`, avec les modifications de `collection`.
+/// Text of the `source` export, with the changes of `collection`.
 pub fn updated(source: &str, collection: &Collection) -> Result<String> {
     let original = Collection::parse(source)?;
     let mut doc: Value = serde_yaml_ng::from_str(source)?;
@@ -160,13 +160,13 @@ fn set_envs(doc: &mut Value, original: &Collection, collection: &Collection, now
     Ok(())
 }
 
-/// Écrit l'arborescence en reprenant les éléments du fichier d'origine.
+/// Writes the tree, reusing the items of the original file.
 struct Writer<'a> {
     original: &'a Collection,
     collection: &'a Collection,
-    /// Éléments d'origine des requêtes copiées.
+    /// Original items of the copied requests.
     templates: HashMap<usize, Value>,
-    /// Éléments d'origine, contenu compris, des nœuds qui ont changé de dossier.
+    /// Original items, content included, of the nodes that changed folder.
     moved: HashMap<usize, Value>,
     now: u64,
 }
@@ -224,7 +224,7 @@ impl Writer<'_> {
         Ok(item)
     }
 
-    /// Reporte dans `item` les différences entre `old`, son contenu, et `new`.
+    /// Applies to `item` the differences between `old`, its content, and `new`.
     fn update(&self, item: &mut Value, old: &Node, new: &Node) -> Result<()> {
         let content = |n: &Node| (n.name.clone(), n.headers.clone(), n.auth.clone(), n.scripts.clone(), n.kind.clone());
         if content(old) == content(new) {
@@ -264,7 +264,7 @@ impl Writer<'_> {
     }
 }
 
-/// Élément du document correspondant à un nœud. Les nœuds sont triés, le document garde son ordre.
+/// Document item matching a node. Nodes are sorted, the document keeps its own order.
 fn locate<'a>(doc: &'a Value, collection: &Collection, index: usize) -> &'a Value {
     let mut chain = collection.ancestors(index);
     chain.push(index);
@@ -283,7 +283,7 @@ fn set_sort_key(item: &mut Value, key: f64) {
     item["meta"]["sortKey"] = if key.fract() == 0.0 { json!(key as i64) } else { json!(key) };
 }
 
-/// Sans ce champ, l'authentification est héritée du parent.
+/// Without this field, the authentication is inherited from the parent.
 fn set_auth(item: &mut Value, auth: &Value) {
     match auth {
         Value::Null => remove(item, "authentication"),
@@ -311,7 +311,7 @@ fn set_body(item: &mut Value, old: &Request, new: &Request) {
             None => remove(body, "mimeType"),
         }
     }
-    // Un formulaire garde ses champs annexes en passant d'un type à l'autre.
+    // A form keeps its extra fields when switching from one type to the other.
     let used = match &new.body {
         Body::Text(_) => "text",
         Body::Form(_) | Body::Multipart(_) => "params",
@@ -340,7 +340,7 @@ fn touch(item: &mut Value, now: u64) {
 
 fn set_vars(item: &mut Value, key: &str, vars: &Vars) -> Result<()> {
     if item["kvPairData"].as_array().is_some_and(|pairs| !pairs.is_empty()) {
-        bail!("« {} » utilise un format de variables que ce prototype ne sait pas enregistrer", item["name"].as_str().unwrap_or(key));
+        bail!("“{}” uses a variable format that this prototype cannot save", item["name"].as_str().unwrap_or(key));
     }
     item[key] = Value::Object(vars.clone());
     Ok(())
@@ -355,7 +355,7 @@ fn set_script(item: &mut Value, key: &str, old: &str, new: &str) {
     }
 }
 
-/// Réécrit une liste en gardant les champs annexes (description, identifiant) des entrées de même nom.
+/// Rewrites a list, keeping the extra fields (description, identifier) of entries with the same name.
 fn set_pairs(item: &mut Value, key: &str, pairs: &[Pair]) {
     let mut old: Vec<Value> = item[key].as_array().cloned().unwrap_or_default();
     item[key] = pairs.iter().map(|p| entry(&mut old, &p.name, &p.value, p.disabled)).collect();
@@ -378,7 +378,7 @@ fn set_parts(item: &mut Value, parts: &[FormPart]) {
     item["params"] = list.collect();
 }
 
-/// Entrée d'une liste, reprise de l'ancienne entrée de même nom s'il y en a une.
+/// List entry, reusing the old entry with the same name if there is one.
 fn entry(old: &mut Vec<Value>, name: &str, value: &str, disabled: bool) -> Value {
     let found = old.iter().position(|o| o["name"] == json!(name));
     let mut entry = found.map_or_else(|| Value::Object(Map::new()), |i| old.remove(i));

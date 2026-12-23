@@ -2,7 +2,7 @@
   "name": "Sendwright",
   "themes": [
     {
-      "name": "Clarté",
+      "name": "Daylight",
       "mode": "light",
       "radius": 7,
       "radius.lg": 10,
@@ -142,7 +142,7 @@
       }
     },
     {
-      "name": "Veilleuse",
+      "name": "Nightlight",
       "mode": "dark",
       "radius": 7,
       "radius.lg": 10,

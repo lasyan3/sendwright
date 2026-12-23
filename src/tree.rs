@@ -1,28 +1,28 @@
-//! Modification et tri de l'arborescence. Un nœud garde son indice toute la session :
-//! une suppression le détache de son parent sans déplacer les autres.
+//! Changes and sorting of the tree. A node keeps its index for the whole session:
+//! deleting it detaches it from its parent without moving the others.
 use crate::model::{Collection, Kind, Node, Request, Scripts, Vars, new_id};
 use serde_json::Value;
 use std::{cmp::Reverse, collections::HashMap};
 
-/// Ordre d'affichage ; il ne change pas le fichier.
+/// Display order; it does not change the file.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Sort {
-    /// Ordre du fichier.
+    /// File order.
     #[default]
     Manual,
     NameAsc,
     NameDesc,
-    /// Dernières requêtes envoyées en premier.
+    /// Most recently sent requests first.
     Recent,
 }
 
 impl Sort {
-    /// Valeur dans le fichier de préférences et intitulé.
+    /// Value in the preferences file and label.
     pub const ALL: [(Sort, &str, &str); 4] = [
-        (Sort::Manual, "manual", "Ordre du fichier"),
-        (Sort::NameAsc, "name-asc", "Nom (A → Z)"),
-        (Sort::NameDesc, "name-desc", "Nom (Z → A)"),
-        (Sort::Recent, "recent", "Utilisées récemment d'abord"),
+        (Sort::Manual, "manual", "File order"),
+        (Sort::NameAsc, "name-asc", "Name (A → Z)"),
+        (Sort::NameDesc, "name-desc", "Name (Z → A)"),
+        (Sort::Recent, "recent", "Recently used first"),
     ];
 }
 
@@ -56,7 +56,7 @@ impl Node {
 }
 
 impl Collection {
-    /// Contenu d'un dossier, ou de la racine.
+    /// Content of a folder, or of the root.
     pub fn children(&self, parent: Option<usize>) -> &[usize] {
         parent.map_or(&self.roots, |i| &self.nodes[i].children)
     }
@@ -68,13 +68,13 @@ impl Collection {
         }
     }
 
-    /// Ajoute un nœud hors de l'arborescence : il n'est ni affiché ni enregistré avec elle.
+    /// Adds a node outside the tree: it is neither shown nor saved with it.
     pub fn add_detached(&mut self, node: Node) -> usize {
         self.nodes.push(node);
         self.nodes.len() - 1
     }
 
-    /// Ajoute un nœud à la fin d'un dossier, ou de la racine.
+    /// Adds a node at the end of a folder, or of the root.
     pub fn append(&mut self, node: Node, parent: Option<usize>) -> usize {
         self.insert(node, parent, self.children(parent).len())
     }
@@ -95,14 +95,14 @@ impl Collection {
         index
     }
 
-    /// Copie une requête juste après l'originale.
+    /// Copies a request right after the original.
     pub fn duplicate(&mut self, index: usize) -> usize {
         let original = &self.nodes[index];
-        let fresh = Node::new_request(&format!("{} (copie)", original.name));
+        let fresh = Node::new_request(&format!("{} (copy)", original.name));
         let copy = Node {
             id: fresh.id,
             name: fresh.name,
-            // Les champs inconnus de l'application seront repris de l'originale à l'enregistrement.
+            // Fields unknown to the application will be taken from the original when saving.
             template: original.source.or(original.template),
             source: None,
             moved: false,
@@ -113,14 +113,14 @@ impl Collection {
         self.insert(copy, parent, at)
     }
 
-    /// Retire un nœud et son contenu ; renvoie tous les indices concernés.
+    /// Removes a node and its content; returns all the indices concerned.
     pub fn remove(&mut self, index: usize) -> Vec<usize> {
         let parent = self.nodes[index].parent;
         self.children_mut(parent).retain(|i| *i != index);
         self.subtree(index)
     }
 
-    /// Retire un dossier en mettant son contenu à sa place.
+    /// Removes a folder, putting its content in its place.
     pub fn dissolve(&mut self, index: usize) {
         let parent = self.nodes[index].parent;
         let Some(at) = self.children(parent).iter().position(|i| *i == index) else { return };
@@ -143,7 +143,7 @@ impl Collection {
         self.children_mut(parent).splice(at..=at, moved);
     }
 
-    /// Un nœud et tout ce qu'il contient.
+    /// A node and everything it contains.
     pub fn subtree(&self, index: usize) -> Vec<usize> {
         let mut out = vec![index];
         let mut at = 0;
@@ -154,11 +154,11 @@ impl Collection {
         out
     }
 
-    /// Contenu d'un dossier dans l'ordre d'affichage. `used` : date du dernier envoi par identifiant.
+    /// Content of a folder in display order. `used`: time last sent, by identifier.
     pub fn sorted(&self, parent: Option<usize>, sort: Sort, used: &HashMap<String, u64>) -> Vec<usize> {
         let mut out = self.children(parent).to_vec();
         let name = |i: &usize| self.nodes[*i].name.to_lowercase();
-        // Un dossier suit sa requête la plus récente.
+        // A folder follows its most recent request.
         let last = |i: &usize| self.subtree(*i).iter().filter_map(|n| used.get(&self.nodes[*n].id)).max().copied();
         match sort {
             Sort::Manual => {}
@@ -169,7 +169,7 @@ impl Collection {
         out
     }
 
-    /// Ordre d'écriture : celui du fichier, chaque nœud nouveau ou déplacé venant après son voisin.
+    /// Writing order: that of the file, each new or moved node coming after its neighbor.
     pub(crate) fn file_order(&self, parent: Option<usize>) -> Vec<usize> {
         let children = self.children(parent);
         let is_new = |i: usize| self.nodes[i].source.is_none() || self.nodes[i].moved;
@@ -183,7 +183,7 @@ impl Collection {
         out
     }
 
-    /// Rattache les nœuds et les environnements au fichier qui vient d'être écrit, relu dans `saved`.
+    /// Links the nodes and environments to the file just written, read back into `saved`.
     pub(crate) fn saved_as(&mut self, saved: &Collection) {
         for (i, env) in self.envs.iter_mut().enumerate() {
             (env.source, env.template) = (Some(i), None);

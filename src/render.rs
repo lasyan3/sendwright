@@ -1,4 +1,4 @@
-//! Variables `{{ _.nom }}` : fusion des environnements puis rendu, comme `render.ts` d'Insomnia.
+//! `{{ _.name }}` variables: merges the environments then renders, like Insomnia's `render.ts`.
 use crate::model::Vars;
 use anyhow::{Result, anyhow};
 use minijinja::{Environment, UndefinedBehavior};
@@ -25,23 +25,23 @@ fn render_str(engine: &Environment, context: &Vars, source: &str) -> Result<Stri
     if !has_template(source) {
         return Ok(source.to_owned());
     }
-    // Les variables sont accessibles par `_.nom` et directement par `nom`.
+    // Variables are available as `_.name` and directly as `name`.
     let mut root = context.clone();
     root.insert("_".into(), Value::Object(context.clone()));
     engine.render_str(source, Value::Object(root)).map_err(|e| {
         let detail = e.detail().unwrap_or_default();
         let place = e.range().and_then(|r| source.get(r)).unwrap_or("");
         match e.kind() {
-            minijinja::ErrorKind::UndefinedError => anyhow!("variable introuvable : {}", place.trim()),
+            minijinja::ErrorKind::UndefinedError => anyhow!("variable not found: {}", place.trim()),
             _ if detail.contains("unknown statement") => {
-                anyhow!("balise de template non prise en charge ({detail})")
+                anyhow!("unsupported template tag ({detail})")
             }
-            _ => anyhow!("template invalide : {e}"),
+            _ => anyhow!("invalid template: {e}"),
         }
     })
 }
 
-/// Rendu récursif d'une valeur ; en cas d'erreur, le texte d'origine est conservé.
+/// Renders a value recursively; on error, the original text is kept.
 fn render_value(engine: &Environment, context: &Vars, value: &Value) -> Value {
     match value {
         Value::String(s) => Value::String(render_str(engine, context, s).unwrap_or_else(|_| s.clone())),
@@ -54,7 +54,7 @@ fn render_value(engine: &Environment, context: &Vars, value: &Value) -> Value {
 fn merge(engine: &Environment, into: &mut Vars, layer: &Vars) {
     for (key, value) in layer {
         let merged = match (into.get(key), value) {
-            // Une variable qui se référence elle-même est rendue avec la valeur du niveau inférieur.
+            // A variable that refers to itself is rendered with the value from the level below.
             (Some(_), Value::String(s)) if has_template(s) && s.contains(key.as_str()) => {
                 render_value(engine, into, value)
             }
@@ -70,14 +70,14 @@ fn merge(engine: &Environment, into: &mut Vars, layer: &Vars) {
 }
 
 impl Renderer {
-    /// `layers` : de la priorité la plus faible à la plus forte.
+    /// `layers`: from lowest to highest priority.
     pub fn new<'a>(layers: impl IntoIterator<Item = &'a Vars>) -> Self {
         let engine = engine();
         let mut context = Vars::new();
         for layer in layers {
             merge(&engine, &mut context, layer);
         }
-        // Les variables peuvent en référencer d'autres : trois passes, comme Insomnia.
+        // Variables can refer to others: three passes, like Insomnia.
         for _ in 0..3 {
             let mut changed = false;
             for key in context.keys().cloned().collect::<Vec<_>>() {

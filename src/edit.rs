@@ -1,4 +1,4 @@
-//! Modifications d'une requête proposées par l'interface : import de l'URL, type de corps, authentification.
+//! Request changes offered by the interface: URL import, body type, authentication.
 use crate::{
     model::{Body, Collection, FormPart, Kind, Node, Pair, Request},
     pipeline::is_active,
@@ -7,8 +7,8 @@ use crate::{
 use anyhow::{Context, Result};
 use serde_json::{Map, Value, json};
 
-/// Sépare la partie `?a=1&b=2` de l'URL. Les `?`, `&`, `=` et `#` des balises `{{ … }}` sont ignorés.
-/// `decode` : l'envoi encodera les paramètres, ils sont donc décodés ici.
+/// Splits off the `?a=1&b=2` part of the URL. `?`, `&`, `=` and `#` inside `{{ … }}` tags are ignored.
+/// `decode`: sending will encode the parameters, so they are decoded here.
 pub fn split_query(url: &str, decode: bool) -> Option<(String, Vec<Pair>)> {
     let end = find(url, '#').unwrap_or(url.len());
     let start = find(&url[..end], '?')?;
@@ -27,13 +27,13 @@ pub fn split_query(url: &str, decode: bool) -> Option<(String, Vec<Pair>)> {
     Some((format!("{}{}", &url[..start], &url[end..]), pairs))
 }
 
-/// Position d'un caractère situé hors des balises.
+/// Position of a character outside the tags.
 fn find(text: &str, wanted: char) -> Option<usize> {
     let tags = tags(text);
     text.char_indices().find(|(i, c)| *c == wanted && !tags.iter().any(|t| t.contains(i))).map(|(i, _)| i)
 }
 
-/// Décode `%XX` et `+` hors des balises ; un texte mal encodé est gardé tel quel.
+/// Decodes `%XX` and `+` outside the tags; badly encoded text is kept as is.
 fn decoded(text: &str) -> String {
     let plain = |s: &str| {
         let spaced = s.replace('+', " ");
@@ -63,27 +63,27 @@ pub enum BodyType {
     None,
 }
 
-/// Même classement qu'Insomnia.
+/// Same grouping as Insomnia.
 pub const BODY_TYPES: [(&str, &[BodyType]); 3] = [
-    ("Structuré", &[BodyType::Multipart, BodyType::Form, BodyType::GraphQl]),
-    ("Texte", &[BodyType::Json, BodyType::Xml, BodyType::Yaml, BodyType::Edn, BodyType::Plain, BodyType::OtherText]),
-    ("Autre", &[BodyType::File, BodyType::None]),
+    ("Structured", &[BodyType::Multipart, BodyType::Form, BodyType::GraphQl]),
+    ("Text", &[BodyType::Json, BodyType::Xml, BodyType::Yaml, BodyType::Edn, BodyType::Plain, BodyType::OtherText]),
+    ("Other", &[BodyType::File, BodyType::None]),
 ];
 
 impl BodyType {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Multipart => "Formulaire multipart",
-            Self::Form => "Formulaire URL encodé",
+            Self::Multipart => "Multipart form",
+            Self::Form => "URL-encoded form",
             Self::GraphQl => "GraphQL",
             Self::Json => "JSON",
             Self::Xml => "XML",
             Self::Yaml => "YAML",
             Self::Edn => "EDN",
-            Self::Plain => "Texte brut",
-            Self::OtherText => "Autre texte",
-            Self::File => "Fichier",
-            Self::None => "Aucun corps",
+            Self::Plain => "Plain text",
+            Self::OtherText => "Other text",
+            Self::File => "File",
+            Self::None => "No body",
         }
     }
 
@@ -134,7 +134,7 @@ fn is_empty(body: &Body) -> bool {
     }
 }
 
-/// Corps converti, ou `None` si son contenu n'a pas d'équivalent dans le nouveau type.
+/// Converted body, or `None` if its content has no equivalent in the new type.
 fn converted(body: &Body, to: BodyType) -> Option<Body> {
     match (body, to) {
         (Body::Form(_), BodyType::Form) | (Body::Multipart(_), BodyType::Multipart) | (Body::File(_), BodyType::File) => Some(body.clone()),
@@ -160,12 +160,12 @@ fn blank(kind: BodyType) -> Body {
     }
 }
 
-/// Vrai si le changement de type effacerait le contenu du corps.
+/// True if changing the type would erase the body content.
 pub fn body_type_erases(request: &Request, to: BodyType) -> bool {
     converted(&request.body, to).is_none()
 }
 
-/// Change le type du corps et, comme Insomnia, l'en-tête `Content-Type` de la requête.
+/// Changes the body type and, like Insomnia, the `Content-Type` header of the request.
 pub fn set_body_type(node: &mut Node, to: BodyType) {
     let Kind::Request(request) = &mut node.kind else { return };
     request.body = converted(&request.body, to).unwrap_or_else(|| blank(to));
@@ -181,12 +181,12 @@ pub fn set_body_type(node: &mut Node, to: BodyType) {
     }
 }
 
-/// En-tête correspondant au type du corps : GraphQL est transporté en JSON.
+/// Header matching the body type: GraphQL is carried as JSON.
 pub fn content_type(mime: Option<&str>) -> Option<&str> {
     mime.map(|m| if m == "application/graphql" { "application/json" } else { m })
 }
 
-/// Requête et variables d'un corps GraphQL, ou `None` si ce n'en est pas un.
+/// Query and variables of a GraphQL body, or `None` if it is not one.
 pub fn graphql_parts(text: &str) -> Option<(String, String)> {
     let doc: Map<String, Value> = serde_json::from_str(text).ok()?;
     let query = doc.get("query")?.as_str()?.to_owned();
@@ -198,14 +198,14 @@ pub fn graphql_parts(text: &str) -> Option<(String, String)> {
     Some((query, variables))
 }
 
-/// Corps GraphQL `text` avec une nouvelle requête et de nouvelles variables ; les autres champs sont gardés.
+/// GraphQL body `text` with a new query and new variables; other fields are kept.
 pub fn graphql_body(text: &str, query: &str, variables: &str) -> Result<String> {
     let mut doc: Map<String, Value> = serde_json::from_str(text).unwrap_or_default();
     doc.insert("query".into(), json!(query));
     if variables.trim().is_empty() {
         doc.shift_remove("variables");
     } else {
-        let variables = serde_json::from_str::<Map<String, Value>>(variables).context("un objet JSON est attendu")?;
+        let variables = serde_json::from_str::<Map<String, Value>>(variables).context("a JSON object is expected")?;
         doc.insert("variables".into(), Value::Object(variables));
     }
     Ok(serde_json::to_string(&doc)?)
@@ -214,34 +214,34 @@ pub fn graphql_body(text: &str, query: &str, variables: &str) -> Result<String> 
 pub struct AuthType {
     pub id: &'static str,
     pub label: &'static str,
-    /// Champs de texte : clé dans le fichier et intitulé.
+    /// Text fields: key in the file and label.
     pub fields: &'static [(&'static str, &'static str)],
 }
 
-/// Types que l'envoi prend en charge.
+/// Types supported when sending.
 pub const AUTH_TYPES: [AuthType; 3] = [
-    AuthType { id: "apikey", label: "Clé d'API", fields: &[("key", "Clé"), ("value", "Valeur")] },
-    AuthType { id: "basic", label: "Basic", fields: &[("username", "Utilisateur"), ("password", "Mot de passe")] },
-    AuthType { id: "bearer", label: "Bearer", fields: &[("token", "Jeton"), ("prefix", "Préfixe")] },
+    AuthType { id: "apikey", label: "API key", fields: &[("key", "Key"), ("value", "Value")] },
+    AuthType { id: "basic", label: "Basic", fields: &[("username", "Username"), ("password", "Password")] },
+    AuthType { id: "bearer", label: "Bearer", fields: &[("token", "Token"), ("prefix", "Prefix")] },
 ];
 
-/// Emplacements d'une clé d'API : valeur dans le fichier et intitulé.
-pub const KEY_PLACES: [(&str, &str); 3] = [("header", "En-tête"), ("queryParams", "Paramètre d'URL"), ("cookie", "Cookie")];
+/// Where an API key goes: value in the file and label.
+pub const KEY_PLACES: [(&str, &str); 3] = [("header", "Header"), ("queryParams", "URL parameter"), ("cookie", "Cookie")];
 
-/// Type d'authentification ; vide si elle est héritée du parent.
+/// Authentication type; empty if inherited from the parent.
 pub fn auth_type(auth: &Value) -> &str {
     auth["type"].as_str().unwrap_or_default()
 }
 
 pub fn auth_label(id: &str) -> String {
     match id {
-        "" => "Héritée du parent".into(),
-        "none" => "Aucune".into(),
-        _ => AUTH_TYPES.iter().find(|t| t.id == id).map_or_else(|| format!("{id} (non pris en charge)"), |t| t.label.into()),
+        "" => "Inherited from parent".into(),
+        "none" => "None".into(),
+        _ => AUTH_TYPES.iter().find(|t| t.id == id).map_or_else(|| format!("{id} (not supported)"), |t| t.label.into()),
     }
 }
 
-/// Authentification vide du type voulu ; `""` pour l'héritage.
+/// Empty authentication of the wanted type; `""` to inherit.
 pub fn new_auth(id: &str) -> Value {
     match id {
         "" => Value::Null,
@@ -252,7 +252,7 @@ pub fn new_auth(id: &str) -> Value {
     }
 }
 
-/// Vrai si l'authentification contient des informations saisies.
+/// True if the authentication holds information that was typed in.
 pub fn auth_is_filled(auth: &Value) -> bool {
     match AUTH_TYPES.iter().find(|t| t.id == auth_type(auth)) {
         Some(known) => known.fields.iter().any(|(key, _)| auth[*key].as_str().is_some_and(|v| !v.is_empty())),
@@ -260,7 +260,7 @@ pub fn auth_is_filled(auth: &Value) -> bool {
     }
 }
 
-/// Parent dont la requête hérite l'authentification : son nom et son type.
+/// Parent the request inherits its authentication from: name and type.
 pub fn inherited_auth(collection: &Collection, node: usize) -> Option<(&str, &str)> {
     let folders = collection.ancestors(node).into_iter().rev().map(|i| (collection.nodes[i].name.as_str(), &collection.nodes[i].auth));
     let (name, auth) = folders.chain([(collection.name.as_str(), &collection.auth)]).find(|(_, auth)| is_active(auth))?;

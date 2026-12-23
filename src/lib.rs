@@ -1,4 +1,4 @@
-//! Cœur du client, sans dépendance à l'interface : import, variables, scripts et HTTP.
+//! Client core, independent of the interface: import, variables, scripts and HTTP.
 pub mod edit;
 pub mod history;
 pub mod http;

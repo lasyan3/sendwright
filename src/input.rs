@@ -1,14 +1,14 @@
-//! Champ d'une ligne dont les variables `{{ … }}` s'affichent en pastilles.
+//! Single-line field whose `{{ … }}` variables show as chips.
 use crate::look::{self, SharedScope};
 use gpui_kit::component::input::{InlineToken, Input, InputContent, InputEvent, InputState};
 use gpui_kit::*;
 use sendwright::vars::tags;
 use std::ops::Range;
 
-/// Tient les pastilles à jour ; à conserver aussi longtemps que le champ.
+/// Keeps the chips up to date; hold it as long as the field.
 pub fn watch(state: &Entity<InputState>, cx: &mut App) -> [Subscription; 2] {
     [
-        // Suit la saisie et le curseur : une variable redevient une pastille dès que le curseur en sort.
+        // Follows typing and the cursor: a variable turns back into a chip as soon as the cursor leaves it.
         cx.observe(state, |state, cx| mark(&state, cx)),
         cx.subscribe(state, |state, event: &InputEvent, cx| {
             if let InputEvent::Blur = event {
@@ -25,7 +25,7 @@ pub fn view(state: &Entity<InputState>, scope: &SharedScope) -> Input {
         .on_token_click(move |event, window, cx| edit(&clicked, event.range(), window, cx))
 }
 
-/// Affiche les variables en pastilles, sauf celle où se trouve le curseur.
+/// Shows variables as chips, except the one holding the cursor.
 pub fn mark(state: &Entity<InputState>, cx: &mut App) {
     state.update(cx, |s, cx| {
         let text = s.value();
@@ -43,12 +43,12 @@ pub fn mark(state: &Entity<InputState>, cx: &mut App) {
                 content = marked;
             }
         }
-        // Refusé pendant une composition au clavier : la prochaine modification réessaie.
+        // Refused during keyboard composition: the next change tries again.
         s.set_tokens(content, cx).ok();
     });
 }
 
-/// Remplace une pastille par son texte, sélectionné, pour la modifier.
+/// Replaces a chip with its text, selected, to edit it.
 fn edit(state: &Entity<InputState>, range: Range<usize>, window: &mut Window, cx: &mut App) {
     state.update(cx, |s, cx| {
         s.set_tokens(InputContent::new(s.value()), cx).ok();
@@ -60,7 +60,7 @@ fn edit(state: &Entity<InputState>, range: Range<usize>, window: &mut Window, cx
     });
 }
 
-/// En quittant le champ, sort le curseur d'une variable en cours de modification.
+/// On leaving the field, moves the cursor out of a variable being edited.
 fn leave(state: &Entity<InputState>, cx: &mut App) {
     state.update(cx, |s, cx| {
         let at = s.selected_range();

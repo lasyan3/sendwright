@@ -1,4 +1,4 @@
-//! Gestion des environnements d'une collection : liste, ajout, copie, suppression et contenu.
+//! Environment management for a collection: list, add, copy, delete and content.
 use crate::{LiteApp, theme};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, IndexPath, Sizable as _,
@@ -11,11 +11,11 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 impl LiteApp {
-    /// Remplit la liste de choix de l'environnement actif.
+    /// Fills the active environment dropdown.
     pub fn list_envs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let collection = self.collection();
         let names: Vec<SharedString> = (0..collection.envs.len())
-            .map(|i| if i == 0 { "Base (aucun sous-environnement)".into() } else { collection.env_label(i).into() })
+            .map(|i| if i == 0 { "Base (no sub-environment)".into() } else { collection.env_label(i).into() })
             .collect();
         let active = IndexPath::new(self.books[self.current].env);
         self.env_select.update(cx, |s, cx| {
@@ -24,7 +24,7 @@ impl LiteApp {
         });
     }
 
-    /// Change l'environnement actif de la collection affichée.
+    /// Changes the active environment of the shown collection.
     pub fn set_env(&mut self, env: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.current != 0 && self.commit(cx) {
             self.books[self.current].env = env;
@@ -34,7 +34,7 @@ impl LiteApp {
             }
             self.refresh_scope(cx);
         }
-        // Remet la liste sur l'environnement actif en cas de refus.
+        // Puts the dropdown back on the active environment if refused.
         self.list_envs(window, cx);
         cx.notify();
     }
@@ -48,7 +48,7 @@ impl LiteApp {
         }
     }
 
-    /// Affiche un environnement dans l'éditeur, en abandonnant une saisie non reportée.
+    /// Shows an environment in the editor, dropping any input not yet applied.
     pub fn edit_env(&mut self, env: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.edited_env = env;
         let name = self.collection().envs[env].name.clone();
@@ -67,16 +67,16 @@ impl LiteApp {
         }
     }
 
-    /// Ajoute un environnement, vide ou copié de celui affiché.
+    /// Adds an environment, empty or copied from the shown one.
     fn add_env(&mut self, copy: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // Un envoi en cours désigne les environnements par leur rang.
+        // A request being sent refers to environments by index.
         if self.is_busy(self.current) || !self.commit(cx) {
             return;
         }
         let edited = self.edited_env;
         let added = match copy {
             true => self.collection_mut().duplicate_env(edited),
-            false => self.collection_mut().add_env("Nouvel environnement"),
+            false => self.collection_mut().add_env("New environment"),
         };
         let active = &mut self.books[self.current].env;
         if *active >= added {
@@ -97,8 +97,8 @@ impl LiteApp {
         if self.is_busy(self.current) || env == 0 {
             return;
         }
-        let question = format!("Supprimer « {} » ?", self.collection().env_label(env));
-        self.ask(&question, "Ses variables seront perdues.", &["Supprimer", "Annuler"], window, cx, move |this, answer, window, cx| {
+        let question = format!("Delete “{}”?", self.collection().env_label(env));
+        self.ask(&question, "Its variables will be lost.", &["Delete", "Cancel"], window, cx, move |this, answer, window, cx| {
             if answer != 0 || this.is_busy(book) || (this.current, this.edited_env) != (book, env) {
                 return;
             }
@@ -139,7 +139,7 @@ impl LiteApp {
                         false => el.hover(move |s| s.bg(hover)),
                     })
                     .child(div().flex_1().min_w_0().truncate().child(collection.env_label(i)))
-                    .when(i == active, |el| el.child(div().flex_none().text_xs().text_color(theme.success).child("actif")))
+                    .when(i == active, |el| el.child(div().flex_none().text_xs().text_color(theme.success).child("active")))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if this.edited_env != i && this.commit(cx) {
                             this.edit_env(i, window, cx);
@@ -155,11 +155,11 @@ impl LiteApp {
             .gap_2()
             .child(div().id("envs").flex().flex_col().flex_1().min_h_0().gap_1().overflow_y_scroll().children(rows))
             .child(
-                Button::new("add-env").small().icon(IconName::Plus).label("Ajouter").disabled(self.is_busy(self.current))
+                Button::new("add-env").small().icon(IconName::Plus).label("Add").disabled(self.is_busy(self.current))
                     .on_click(cx.listener(|this, _, window, cx| this.add_env(false, window, cx))),
             );
         let title = match edited {
-            0 => div().flex_1().min_w_0().text_sm().text_color(muted).child("Environnement de base : ses variables valent dans tous les autres, qui peuvent les redéfinir."),
+            0 => div().flex_1().min_w_0().text_sm().text_color(muted).child("Base environment: its variables apply in all the others, which can override them."),
             _ => div().flex_1().min_w_0().child(Input::new(&self.env_name).small()),
         };
         let content = v_flex()
@@ -173,17 +173,17 @@ impl LiteApp {
                     .gap_2()
                     .child(title)
                     .child(
-                        Button::new("use-env").small().label(if edited == active { "Actif" } else { "Activer" })
+                        Button::new("use-env").small().label(if edited == active { "Active" } else { "Activate" })
                             .disabled(edited == active)
                             .on_click(cx.listener(move |this, _, window, cx| this.set_env(edited, window, cx))),
                     )
                     .child(
-                        Button::new("copy-env").small().label("Dupliquer").disabled(self.is_busy(self.current))
+                        Button::new("copy-env").small().label("Duplicate").disabled(self.is_busy(self.current))
                             .on_click(cx.listener(|this, _, window, cx| this.add_env(true, window, cx))),
                     )
                     .when(edited > 0, |el| {
                         el.child(
-                            Button::new("delete-env").small().danger().label("Supprimer…").disabled(self.is_busy(self.current))
+                            Button::new("delete-env").small().danger().label("Delete…").disabled(self.is_busy(self.current))
                                 .on_click(cx.listener(|this, _, window, cx| this.delete_env(window, cx))),
                         )
                     }),
@@ -201,10 +201,10 @@ impl LiteApp {
                     .justify_between()
                     .child(
                         div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("Environnements de « {} »", self.books[self.current].name())),
+                            .child(format!("Environments of “{}”", self.books[self.current].name())),
                     )
                     .child(
-                        Button::new("close-config").ghost().small().icon(IconName::Close).tooltip("Revenir à la requête")
+                        Button::new("close-config").ghost().small().icon(IconName::Close).tooltip("Back to the request")
                             .on_click(cx.listener(|this, _, window, cx| this.close_config(window, cx))),
                     ),
             )

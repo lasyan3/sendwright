@@ -1,4 +1,4 @@
-//! Espace de travail : collections ouvertes et enregistrement automatique.
+//! Workspace: open collections and autosave.
 use crate::{Config, Key, LiteApp, Target, runs};
 use gpui_kit::*;
 use sendwright::{
@@ -12,28 +12,28 @@ use std::{
     time::Duration,
 };
 
-/// Attente après la dernière modification, pour ne pas écrire à chaque lettre.
+/// Delay after the last change, to avoid writing at every keystroke.
 const DELAY: Duration = Duration::from_millis(500);
 
-/// Collection de l'espace de travail.
+/// Collection of the workspace.
 pub struct Book {
     pub collection: Collection,
-    /// `None` si le fichier n'a pas pu être lu.
+    /// `None` if the file could not be read.
     pub document: Option<Document>,
-    /// Chemin du fichier, qui désigne aussi la collection dans les préférences et l'historique.
+    /// Path of the file, which also identifies the collection in the preferences and history.
     pub path: String,
-    /// Environnement actif : 0 pour celui de base.
+    /// Active environment: 0 for the base one.
     pub env: usize,
-    /// Modifications pas encore enregistrées.
+    /// Changes not saved yet.
     pub dirty: bool,
-    /// Le fichier a changé ailleurs et l'utilisateur a remis sa décision à plus tard.
+    /// The file changed elsewhere and the user put off the decision.
     paused: bool,
-    /// Raison de l'échec de la lecture ou du dernier enregistrement.
+    /// Why reading or the last save failed.
     pub error: Option<String>,
 }
 
 impl Book {
-    /// Tient la place d'une collection quand aucune n'est ouverte.
+    /// Stands in for a collection when none is open.
     pub fn empty() -> Self {
         Self {
             collection: Collection { envs: vec![Env::default()], ..Default::default() },
@@ -68,19 +68,19 @@ impl Book {
         }
     }
 
-    /// Chemin lisible, sans le préfixe des chemins longs de Windows.
+    /// Readable path, without the Windows long path prefix.
     pub fn shown_path(&self) -> &str {
         self.path.strip_prefix(r"\\?\").filter(|p| !p.starts_with("UNC")).unwrap_or(&self.path)
     }
 }
 
-/// Dossier de l'historique de toutes les collections.
+/// Folder holding the history of all collections.
 pub fn history_root() -> Option<PathBuf> {
     Some(prefs::folder()?.join("history"))
 }
 
 impl LiteApp {
-    /// Rouvre les collections et les requêtes de la dernière session, puis le fichier passé en argument.
+    /// Reopens the collections and requests of the last session, then the file given as an argument.
     pub fn load_workspace(&mut self, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         for path in self.prefs.workspace() {
             self.add_book(Book::open(Path::new(&path)));
@@ -93,11 +93,11 @@ impl LiteApp {
         if let Some(path) = path {
             self.open_files(vec![path], window, cx);
         } else if self.shown.is_empty() {
-            self.message = Some("Crée une collection ou ouvre un export Insomnia v5 (.yaml) pour commencer.".into());
+            self.message = Some("Create a collection or open an Insomnia v5 export (.yaml) to get started.".into());
         }
     }
 
-    /// Remet les onglets de la dernière session et donne la requête à afficher. Celles qui n'existent plus sont ignorées.
+    /// Restores the tabs of the last session and returns the request to show. Those that no longer exist are ignored.
     fn restore_opened(&mut self) -> Option<Key> {
         let mut shown = None;
         for saved in self.prefs.opened() {
@@ -116,9 +116,9 @@ impl LiteApp {
         shown.or(self.opened.last().copied())
     }
 
-    /// Retient les requêtes ouvertes si elles ont changé. Les brouillons, absents de tout fichier, n'en font pas partie.
+    /// Records the open requests if they changed. Drafts, which are in no file, are left out.
     pub fn remember_opened(&mut self, cx: &mut Context<Self>) {
-        // Un fichier de préférences illisible n'est remplacé que sur un choix de l'utilisateur.
+        // An unreadable preferences file is only replaced on a user choice.
         if !self.prefs_readable {
             return;
         }
@@ -134,7 +134,7 @@ impl LiteApp {
                 shown: Some(*key) == shown,
             })
             .collect();
-        // Une collection illisible pour l'instant, sur un disque débranché par exemple, garde ses onglets pour la prochaine fois.
+        // A collection that is unreadable for now, on an unplugged drive for example, keeps its tabs for next time.
         let unread = |path: &str| self.shown.iter().any(|i| self.books[*i].document.is_none() && self.books[*i].path == path);
         opened.extend(saved.iter().filter(|o| unread(&o.collection)).map(|o| OpenedRequest { shown: false, ..o.clone() }));
         if opened != saved {
@@ -144,14 +144,14 @@ impl LiteApp {
     }
 
     fn first_request(&self, book: usize) -> Option<Key> {
-        // Depuis les racines : ni les brouillons, ni les requêtes supprimées.
+        // From the roots: neither drafts nor deleted requests.
         let collection = &self.books[book].collection;
         let nodes = collection.roots.iter().flat_map(|root| collection.subtree(*root));
         let node = nodes.filter(|i| matches!(collection.nodes[*i].kind, Kind::Request(_))).min()?;
         Some(Key { book, node })
     }
 
-    /// Requête affichée au démarrage : de préférence dans une collection dépliée, car l'afficher déplie la sienne.
+    /// Request shown at startup: preferably in an expanded collection, since showing it expands its own.
     fn startup_request(&self) -> Option<Key> {
         let books = self.sorted_books();
         let (folded, open): (Vec<_>, Vec<_>) = books.into_iter().partition(|i| self.prefs.collapsed(&self.books[*i].path));
@@ -174,7 +174,7 @@ impl LiteApp {
         index
     }
 
-    /// Retient la liste des collections. Un fichier de préférences illisible n'est remplacé que sur un choix de l'utilisateur.
+    /// Records the list of collections. An unreadable preferences file is only replaced on a user choice.
     fn save_workspace(&mut self, cx: &mut Context<Self>) {
         let paths: Vec<String> = self.shown.iter().map(|i| self.books[*i].path.clone()).collect();
         self.prefs.set_workspace(&paths);
@@ -186,7 +186,7 @@ impl LiteApp {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Ouvrir".into()),
+            prompt: Some("Open".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = paths.await {
@@ -196,7 +196,7 @@ impl LiteApp {
         .detach();
     }
 
-    /// Ajoute des fichiers à l'espace de travail et affiche le dernier.
+    /// Adds files to the workspace and shows the last one.
     fn open_files(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let (mut last, mut errors) = (None, vec![]);
         for path in paths {
@@ -204,7 +204,7 @@ impl LiteApp {
             let known = self.shown.iter().copied().find(|i| self.books[*i].path == book.path);
             match (known, book.error.clone()) {
                 (_, Some(error)) => errors.push(error),
-                // Le fichier était illisible au démarrage.
+                // The file was unreadable at startup.
                 (Some(known), None) if self.books[known].document.is_none() => last = self.replace_book(known, book, window, cx),
                 (Some(known), None) => last = Some(known),
                 (None, None) => last = Some(self.add_book(book)),
@@ -221,7 +221,7 @@ impl LiteApp {
         cx.notify();
     }
 
-    /// Affiche une requête d'une collection, de préférence déjà ouverte, si aucune n'y est déjà affichée.
+    /// Shows a request of a collection, preferably one already open, if none is already shown.
     fn show_book(&mut self, book: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.current == book && self.selected.is_some() {
             return;
@@ -239,8 +239,8 @@ impl LiteApp {
 
     pub fn new_collection(&mut self, _: Target, window: &mut Window, cx: &mut Context<Self>) {
         let created = match prefs::folder() {
-            Some(folder) => Document::create(&folder.join("collections"), "Nouvelle collection"),
-            None => Err(anyhow::anyhow!("dossier de l'utilisateur introuvable")),
+            Some(folder) => Document::create(&folder.join("collections"), "New collection"),
+            None => Err(anyhow::anyhow!("user folder not found")),
         };
         match created {
             Ok((document, collection)) => {
@@ -250,12 +250,12 @@ impl LiteApp {
                 self.show_book(book, window, cx);
                 self.start_rename(Target::Root(book), window, cx);
             }
-            Err(e) => self.message = Some(format!("Collection non créée : {e:#}").into()),
+            Err(e) => self.message = Some(format!("Collection not created: {e:#}").into()),
         }
         cx.notify();
     }
 
-    /// Fait d'une collection celle de l'écran, sans requête affichée. `false` si la saisie en cours ne peut pas être quittée.
+    /// Makes a collection the one on screen, with no request shown. `false` if the current input cannot be left.
     pub fn activate(&mut self, book: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.current == book {
             return true;
@@ -267,7 +267,7 @@ impl LiteApp {
         true
     }
 
-    /// Comme `activate`, en abandonnant la saisie en cours.
+    /// Like `activate`, dropping the current input.
     fn switch_to(&mut self, book: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.current = book;
         self.clear_request(window, cx);
@@ -275,7 +275,7 @@ impl LiteApp {
         self.list_envs(window, cx);
     }
 
-    /// Ferme tout ce qui montre une collection.
+    /// Closes everything that shows a collection.
     fn leave_book(&mut self, book: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.opened.retain(|key| key.book != book);
         self.sent.retain(|key, _| key.book != book);
@@ -287,7 +287,7 @@ impl LiteApp {
         }
     }
 
-    /// Met une collection relue à la place de `old`. `None`, avec un message, pendant un de ses envois.
+    /// Puts a reread collection in place of `old`. `None`, with a message, while one of its requests is being sent.
     fn replace_book(&mut self, old: usize, book: Book, window: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
         if self.is_busy(old) {
             self.message = Some(runs::BUSY.into());
@@ -295,7 +295,7 @@ impl LiteApp {
             return None;
         }
         let position = self.shown.iter().position(|i| *i == old)?;
-        // Les brouillons ne viennent pas du fichier : ils passent dans la collection relue.
+        // Drafts do not come from the file: they move to the reread collection.
         let drafts: Vec<_> = self.opened.iter().copied().filter(|key| key.book == old && self.is_draft(*key)).collect();
         let drafts: Vec<_> = drafts.into_iter().map(|key| (self.node(key).clone(), self.sent.remove(&key))).collect();
         self.leave_book(old, window, cx);
@@ -312,7 +312,7 @@ impl LiteApp {
         Some(new)
     }
 
-    /// Relit une collection depuis son fichier et réaffiche la même requête.
+    /// Rereads a collection from its file and shows the same request again.
     pub fn reload(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         let Target::Root(old) = target else { return };
         let book = Book::open(Path::new(&self.books[old].path));
@@ -361,17 +361,17 @@ impl LiteApp {
         }
         self.save_all(window, cx);
         let file = &self.books[book];
-        let question = format!("Retirer « {} » ?", file.name());
-        let lost = if file.dirty { "\n\nSes dernières modifications n'ont pas pu être enregistrées : elles seront perdues." } else { "" };
+        let question = format!("Remove “{}”?", file.name());
+        let lost = if file.dirty { "\n\nIts last changes could not be saved: they will be lost." } else { "" };
         let drafts = self.drafts.iter().any(|key| key.book == book && !self.is_blank(*key));
-        let drafts = if drafts { "\n\nSes nouvelles requêtes non enregistrées seront perdues." } else { "" };
+        let drafts = if drafts { "\n\nIts new unsaved requests will be lost." } else { "" };
         let detail = format!(
-            "« Retirer de la liste » garde le fichier, qui peut être rouvert. « Supprimer le fichier » l'efface définitivement, avec l'historique de ses requêtes.\n\n{}{lost}{drafts}",
+            "“Remove from the list” keeps the file, which can be opened again. “Delete the file” erases it permanently, along with the history of its requests.\n\n{}{lost}{drafts}",
             file.shown_path()
         );
         let answers = match file.document {
-            Some(_) => &["Retirer de la liste", "Supprimer le fichier", "Annuler"][..],
-            None => &["Retirer de la liste", "Annuler"],
+            Some(_) => &["Remove from the list", "Delete the file", "Cancel"][..],
+            None => &["Remove from the list", "Cancel"],
         };
         self.ask(&question, &detail, answers, window, cx, move |this, answer, window, cx| {
             if answer == answers.len() - 1 || this.is_busy(book) {
@@ -380,7 +380,7 @@ impl LiteApp {
             let path = this.books[book].path.clone();
             if answer == 1 {
                 if let Err(e) = std::fs::remove_file(&path) {
-                    this.message = Some(format!("Fichier non supprimé : {e}").into());
+                    this.message = Some(format!("File not deleted: {e}").into());
                     cx.notify();
                     return;
                 }
@@ -404,12 +404,12 @@ impl LiteApp {
         });
     }
 
-    /// Signale une modification de la collection affichée.
+    /// Reports a change to the shown collection.
     pub fn touch(&mut self, cx: &mut Context<Self>) {
         self.touch_book(self.current, cx);
     }
 
-    /// Signale une modification de la requête affichée.
+    /// Reports a change to the shown request.
     pub fn touch_request(&mut self, cx: &mut Context<Self>) {
         match self.key() {
             Some(key) => self.touch_target(Target::Node(key), cx),
@@ -417,7 +417,7 @@ impl LiteApp {
         }
     }
 
-    /// Signale une modification d'un élément. Un brouillon n'est pas dans le fichier : il n'y a rien à enregistrer.
+    /// Reports a change to an item. A draft is not in the file: there is nothing to save.
     pub fn touch_target(&mut self, target: Target, cx: &mut Context<Self>) {
         match target {
             Target::Node(key) if self.is_draft(key) => cx.notify(),
@@ -426,7 +426,7 @@ impl LiteApp {
         }
     }
 
-    /// Signale une modification, enregistrée peu après.
+    /// Reports a change, saved shortly after.
     pub fn touch_book(&mut self, book: usize, cx: &mut Context<Self>) {
         if self.books[book].document.is_some() {
             self.books[book].dirty = true;
@@ -445,15 +445,15 @@ impl LiteApp {
         });
     }
 
-    /// Enregistre les collections modifiées.
+    /// Saves the changed collections.
     pub fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Une question ouverte peut porter sur l'enregistrement : il attend la réponse.
+        // An open question may be about saving: it waits for the answer.
         if self.asking {
             self.schedule_save(cx);
             return;
         }
         let invalid = self.sync(cx).err().map(|(_, error)| error);
-        // L'avertissement disparaît une fois la saisie corrigée.
+        // The warning goes away once the input is fixed.
         if invalid.is_none() && self.message.as_deref() == self.invalid.as_deref() {
             self.message = None;
         }
@@ -466,7 +466,7 @@ impl LiteApp {
         cx.notify();
     }
 
-    /// Enregistre aussitôt, y compris les collections dont l'enregistrement était suspendu.
+    /// Saves at once, including collections whose saving was paused.
     pub fn save_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for book in &mut self.books {
             book.paused = false;
@@ -481,22 +481,22 @@ impl LiteApp {
             self.write(book, cx);
             return;
         }
-        let question = format!("Le fichier de « {} » a été modifié ou supprimé par un autre programme.", self.books[book].name());
-        let detail = "« Remplacer » efface les changements faits ailleurs. « Recharger » abandonne tes dernières modifications.\n\n« Plus tard » suspend l'enregistrement de cette collection jusqu'à Ctrl+S.";
-        self.ask(&question, detail, &["Remplacer", "Recharger", "Plus tard"], window, cx, move |this, answer, window, cx| {
+        let question = format!("The file of “{}” was changed or deleted by another program.", self.books[book].name());
+        let detail = "“Replace” erases the changes made elsewhere. “Reload” drops your last changes.\n\n“Later” pauses saving this collection until Ctrl+S.";
+        self.ask(&question, detail, &["Replace", "Reload", "Later"], window, cx, move |this, answer, window, cx| {
             match answer {
                 0 => this.write(book, cx),
                 1 if !this.is_busy(book) => this.reload(Target::Root(book), window, cx),
                 _ => this.books[book].paused = true,
             }
-            // D'autres collections ont pu attendre la réponse.
+            // Other collections may have waited for the answer.
             this.schedule_save(cx);
             cx.notify();
         });
     }
 
     fn write(&mut self, book: usize, cx: &mut Context<Self>) {
-        // Une saisie invalide de la collection affichée reste à enregistrer.
+        // An invalid input in the shown collection still has to be saved.
         let invalid = self.invalid.is_some() && book == self.current;
         let Book { collection, document: Some(document), dirty, error, .. } = &mut self.books[book] else { return };
         match document.save(collection) {
@@ -506,7 +506,7 @@ impl LiteApp {
         cx.notify();
     }
 
-    /// Enregistre avant de quitter ; pose une question si quelque chose serait perdu.
+    /// Saves before quitting; asks a question if something would be lost.
     pub fn can_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.save_all(window, cx);
         let dirty = self.shown.iter().any(|i| self.books[*i].dirty);
@@ -518,10 +518,10 @@ impl LiteApp {
                 reasons.push(self.save_status().0);
             }
             if drafts > 0 {
-                reasons.push(format!("Nouvelles requêtes non enregistrées, qui seront perdues : {drafts}."));
+                reasons.push(format!("New unsaved requests, which will be lost: {drafts}."));
             }
             let detail = reasons.join("\n\n");
-            self.ask("Quitter sans tout enregistrer ?", &detail, &["Quitter", "Annuler"], window, cx, |_, answer, window, _| {
+            self.ask("Quit without saving everything?", &detail, &["Quit", "Cancel"], window, cx, |_, answer, window, _| {
                 if answer == 0 {
                     window.remove_window();
                 }
@@ -530,26 +530,26 @@ impl LiteApp {
         !lost
     }
 
-    /// État de l'enregistrement ; vrai s'il demande l'attention de l'utilisateur.
+    /// Saving state; true if it needs the user's attention.
     pub fn save_status(&self) -> (String, bool) {
         let mut dirty = self.shown.iter().map(|i| &self.books[*i]).filter(|b| b.dirty).peekable();
         if dirty.peek().is_none() {
             return match self.unsaved_drafts() {
-                0 => ("Tout est enregistré".into(), false),
-                n => (format!("{n} requête(s) non enregistrée(s)"), false),
+                0 => ("Everything is saved".into(), false),
+                n => (format!("{n} unsaved request(s)"), false),
             };
         }
         for book in dirty {
             if let Some(error) = &book.error {
-                return (format!("« {} » non enregistrée : {error}", book.name()), true);
+                return (format!("“{}” not saved: {error}", book.name()), true);
             }
             if book.paused {
-                return (format!("« {} » : fichier modifié ailleurs, enregistrement suspendu (Ctrl+S)", book.name()), true);
+                return (format!("“{}”: file changed elsewhere, saving paused (Ctrl+S)", book.name()), true);
             }
         }
         match &self.invalid {
-            Some(error) => (format!("Non enregistré. {error}"), true),
-            None => ("Enregistrement…".into(), false),
+            Some(error) => (format!("Not saved. {error}"), true),
+            None => ("Saving…".into(), false),
         }
     }
 }

@@ -1,4 +1,4 @@
-//! Lecture des exports Insomnia v5 (`collection.insomnia.rest/5.0`).
+//! Reads Insomnia v5 exports (`collection.insomnia.rest/5.0`).
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value};
 
@@ -45,7 +45,7 @@ pub struct Request {
     pub body: Body,
     pub render_body: bool,
     pub encode_url: bool,
-    /// `None` : suit le réglage global (redirections suivies).
+    /// `None`: follows the global setting (redirects followed).
     pub follow_redirects: Option<bool>,
 }
 
@@ -53,7 +53,7 @@ pub struct Request {
 pub enum Kind {
     Folder { vars: Vars },
     Request(Box<Request>),
-    /// gRPC, WebSocket, Socket.IO, MCP : affichés mais non exécutables.
+    /// gRPC, WebSocket, Socket.IO, MCP: shown but cannot be sent.
     Unsupported,
 }
 
@@ -62,14 +62,14 @@ pub struct Node {
     pub id: String,
     pub name: String,
     pub parent: Option<usize>,
-    /// Rang dans la liste du fichier, avant le tri d'affichage.
+    /// Rank in the file's list, before display sorting.
     pub position: usize,
     pub sort_key: f64,
-    /// Indice du nœud dans le fichier au dernier chargement ou enregistrement ; `None` s'il n'y est pas encore.
+    /// Index of the node in the file at the last load or save; `None` if it is not there yet.
     pub source: Option<usize>,
-    /// Pour une copie pas encore enregistrée : `source` de l'originale.
+    /// For a copy not saved yet: `source` of the original.
     pub template: Option<usize>,
-    /// A changé de dossier depuis le dernier enregistrement.
+    /// Has moved to another folder since the last save.
     pub moved: bool,
     pub children: Vec<usize>,
     pub headers: Vec<Pair>,
@@ -80,11 +80,11 @@ pub struct Node {
 
 #[derive(Clone, Debug, Default)]
 pub struct Env {
-    /// Vide si le fichier n'en donne pas.
+    /// Empty if the file gives none.
     pub id: String,
-    /// Indice dans le fichier au dernier chargement ou enregistrement ; `None` s'il n'y est pas encore.
+    /// Index in the file at the last load or save; `None` if it is not there yet.
     pub source: Option<usize>,
-    /// Pour une copie pas encore enregistrée : `source` de l'original.
+    /// For a copy not saved yet: `source` of the original.
     pub template: Option<usize>,
     pub name: String,
     pub data: Vars,
@@ -98,14 +98,14 @@ pub struct Collection {
     pub scripts: Scripts,
     pub nodes: Vec<Node>,
     pub roots: Vec<usize>,
-    /// Indice 0 : environnement de base. Les suivants : sous-environnements.
+    /// Index 0: base environment. The following ones: sub-environments.
     pub envs: Vec<Env>,
 }
 
-/// Identifiant aléatoire, de la forme utilisée par Insomnia.
+/// Random identifier, in the form used by Insomnia.
 pub(crate) fn new_id(prefix: &str) -> String {
     let mut seed = [0u8; 16];
-    getrandom::fill(&mut seed).expect("générateur aléatoire du système");
+    getrandom::fill(&mut seed).expect("system random generator");
     format!("{prefix}_{:032x}", u128::from_ne_bytes(seed))
 }
 
@@ -165,7 +165,7 @@ fn body(v: &Value) -> (Option<String>, Body) {
                 })
                 .collect(),
         ),
-        // Fichier pas encore choisi.
+        // File not chosen yet.
         Some("application/octet-stream") if b["fileName"].is_string() => Body::File(text(b, "fileName")),
         _ if b["fileName"].as_str().is_some_and(|f| !f.is_empty()) => Body::File(text(b, "fileName")),
         _ => match b["text"].as_str() {
@@ -178,11 +178,11 @@ fn body(v: &Value) -> (Option<String>, Body) {
 
 impl Collection {
     pub fn parse(source: &str) -> Result<Self> {
-        let doc: Value = serde_yaml_ng::from_str(source).context("fichier YAML/JSON invalide")?;
+        let doc: Value = serde_yaml_ng::from_str(source).context("invalid YAML/JSON file")?;
         match doc["type"].as_str() {
             Some(t) if t.starts_with("collection.insomnia.rest/5") => {}
-            Some(t) => bail!("type « {t} » non pris en charge : exporte une collection au format Insomnia v5"),
-            None => bail!("ce fichier n'est pas un export Insomnia v5"),
+            Some(t) => bail!("type “{t}” is not supported: export a collection in the Insomnia v5 format"),
+            None => bail!("this file is not an Insomnia v5 export"),
         }
         let base = &doc["environments"];
         let mut envs = vec![env(base)];
@@ -254,32 +254,32 @@ impl Collection {
         index
     }
 
-    /// Nom affiché d'un environnement.
+    /// Displayed name of an environment.
     pub fn env_label(&self, index: usize) -> String {
         match self.envs.get(index).map_or("", |e| e.name.trim()) {
-            _ if index == 0 => "Environnement de base".into(),
-            "" => format!("Environnement {index}"),
+            _ if index == 0 => "Base environment".into(),
+            "" => format!("Environment {index}"),
             name => name.into(),
         }
     }
 
-    /// Ajoute un sous-environnement vide à la fin de la liste.
+    /// Adds an empty sub-environment at the end of the list.
     pub fn add_env(&mut self, name: &str) -> usize {
         self.envs.push(Env { id: new_id("env"), name: name.into(), ..Default::default() });
         self.envs.len() - 1
     }
 
-    /// Copie un environnement juste après l'original. Une copie de l'environnement de base devient un sous-environnement.
+    /// Copies an environment right after the original. A copy of the base environment becomes a sub-environment.
     pub fn duplicate_env(&mut self, index: usize) -> usize {
         let original = &self.envs[index];
-        let name = if index == 0 { "Base (copie)".into() } else { format!("{} (copie)", original.name) };
+        let name = if index == 0 { "Base (copy)".into() } else { format!("{} (copy)", original.name) };
         let template = if index == 0 { None } else { original.source.or(original.template) };
         let copy = Env { id: new_id("env"), name, source: None, template, data: original.data.clone() };
         self.envs.insert(index + 1, copy);
         index + 1
     }
 
-    /// Dossiers parents, de la racine vers la requête.
+    /// Parent folders, from the root to the request.
     pub fn ancestors(&self, node: usize) -> Vec<usize> {
         let mut out = vec![];
         let mut current = self.nodes[node].parent;

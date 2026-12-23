@@ -1,5 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-//! Interface GPUI. Usage : `sendwright [export.yaml]`.
+//! GPUI interface. Usage: `sendwright [export.yaml]`.
 mod drafts;
 mod environments;
 mod input;
@@ -57,12 +57,12 @@ use workspace::Book;
 actions!(sendwright, [Send, Open, Save, NewDraft, CloseTab, EditPreferences]);
 
 const METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
-/// Onglets de la requête, dans l'ordre d'affichage. Les numéros sont aussi ceux de `fields`, sauf `AUTH_TAB`.
+/// Request tabs, in display order. The numbers are also those of `fields`, except `AUTH_TAB`.
 const TABS: [(usize, &str); 6] = [
-    (PARAMS_TAB, "Paramètres"),
-    (BODY_TAB, "Corps"),
+    (PARAMS_TAB, "Params"),
+    (BODY_TAB, "Body"),
     (AUTH_TAB, "Auth"),
-    (HEADERS_TAB, "En-têtes"),
+    (HEADERS_TAB, "Headers"),
     (SCRIPTS_TAB, "Scripts"),
     (ENV_TAB, "Env."),
 ];
@@ -72,16 +72,16 @@ const HEADERS_TAB: usize = 2;
 const SCRIPTS_TAB: usize = 3;
 const ENV_TAB: usize = 5;
 const AUTH_TAB: usize = 7;
-/// Éditeurs de l'onglet Scripts.
-const SCRIPTS: [(usize, &str); 2] = [(SCRIPTS_TAB, "Avant la requête"), (4, "Après la réponse")];
-/// Éditeur des variables GraphQL, affiché sous le corps.
+/// Editors of the Scripts tab.
+const SCRIPTS: [(usize, &str); 2] = [(SCRIPTS_TAB, "Pre-request"), (4, "After response")];
+/// GraphQL variables editor, shown below the body.
 const VARIABLES: usize = 6;
-/// Éditeurs dont le texte peut contenir des variables `{{ … }}`.
+/// Editors whose text can contain `{{ … }}` variables.
 const TEMPLATED: [usize; 5] = [BODY_TAB, PARAMS_TAB, HEADERS_TAB, ENV_TAB, VARIABLES];
-/// Au-delà, seul le début de la réponse est affiché (la réponse complète reste accessible aux scripts).
+/// Beyond this, only the start of the response is shown (scripts still get the full response).
 const MAX_SHOWN: usize = 5 * 1024 * 1024;
 
-/// Éditeur et texte chargé : seul un texte modifié est réécrit dans la collection.
+/// Editor and loaded text: only changed text is written back to the collection.
 struct Field {
     state: Entity<EditorState>,
     loaded: SharedString,
@@ -98,7 +98,7 @@ impl Field {
         Self { state, loaded: SharedString::default(), variable_text, variable_background }
     }
 
-    /// Colore les variables du texte, en rouge si elles sont introuvables.
+    /// Colors the variables in the text, red if they are not found.
     fn highlight(&self, scope: &Scope, cx: &mut App) {
         let text = self.state.read(cx).value();
         let (mut texts, mut backgrounds) = (vec![], vec![]);
@@ -126,18 +126,18 @@ impl Field {
     }
 }
 
-/// Envoi affiché pour une requête ouverte : le dernier, ou un plus ancien choisi dans l'historique.
+/// Run shown for an open request: the last one, or an older one picked from the history.
 struct Sent {
-    /// Date de l'envoi, qui le désigne dans l'historique.
+    /// When it was sent, which identifies it in the history.
     at: u64,
     outcome: Outcome,
-    /// Corps de la réponse mis en forme.
+    /// Formatted response body.
     shown: SharedString,
-    /// Taille reçue ; l'historique ne garde que le début des très longues réponses.
+    /// Received size; the history only keeps the start of very long responses.
     size: usize,
 }
 
-/// Champ de texte de l'authentification.
+/// Authentication text field.
 struct AuthField {
     label: &'static str,
     state: Entity<InputState>,
@@ -145,14 +145,14 @@ struct AuthField {
     _subscriptions: Vec<Subscription>,
 }
 
-/// Requête ou dossier d'une des collections ouvertes.
+/// Request or folder of one of the open collections.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Key {
     book: usize,
     node: usize,
 }
 
-/// Ligne de l'arbre.
+/// Tree row.
 #[derive(Clone, Copy, PartialEq)]
 enum Target {
     Workspace,
@@ -160,7 +160,7 @@ enum Target {
     Node(Key),
 }
 
-/// Réglages affichés à la place de la requête.
+/// Settings shown in place of the request.
 #[derive(Clone, Copy, PartialEq)]
 enum Config {
     Auth(Target),
@@ -169,42 +169,42 @@ enum Config {
 
 struct LiteApp {
     client: Client,
-    /// Collections chargées. Une collection garde son indice toute la session ; la première, vide, sert quand il n'y en a aucune.
+    /// Loaded collections. A collection keeps its index for the whole session; the first one, empty, is used when there is none.
     books: Vec<Book>,
-    /// Collections de l'arbre, dans l'ordre d'affichage.
+    /// Collections in the tree, in display order.
     shown: Vec<usize>,
-    /// Collection de la requête ou des réglages affichés.
+    /// Collection of the shown request or settings.
     current: usize,
-    /// Saisie qui ne peut pas être enregistrée, comme un environnement au JSON invalide.
+    /// Input that cannot be saved, such as an environment with invalid JSON.
     invalid: Option<String>,
-    /// Enregistrement automatique en attente ; en programmer un autre le remplace.
+    /// Pending autosave; scheduling another one replaces it.
     autosave: Task<()>,
     window: AnyWindowHandle,
-    /// Une question est affichée : évite d'en empiler une seconde.
+    /// A question is showing: avoids stacking a second one.
     asking: bool,
-    /// Requêtes ouvertes, dans l'ordre des onglets.
+    /// Open requests, in tab order.
     opened: Vec<Key>,
-    /// Requêtes ouvertes qui ne sont dans aucun fichier.
+    /// Open requests that are in no file.
     drafts: HashSet<Key>,
-    /// Requête affichée, dans la collection `current`.
+    /// Shown request, in the `current` collection.
     selected: Option<usize>,
-    /// Requête à réafficher en quittant les réglages d'une autre collection.
+    /// Request to show again when leaving the settings of another collection.
     back: Option<Key>,
-    /// Environnement de l'éditeur : celui de la collection, sauf dans la gestion des environnements.
+    /// Environment in the editor: the collection's one, except when managing environments.
     edited_env: usize,
     env_name: Entity<InputState>,
     tab: usize,
     response_tab: usize,
-    /// Requêtes en cours d'envoi.
+    /// Requests being sent.
     sending: HashSet<Key>,
     sent: HashMap<Key, Sent>,
-    /// Historique de la requête affichée.
+    /// History of the shown request.
     runs: Vec<Entry>,
-    /// Lecture d'un envoi de l'historique.
+    /// Reading of a run from the history.
     reading: Task<()>,
     message: Option<SharedString>,
     expanded: HashSet<Key>,
-    /// Lignes visibles de l'arbre et leur profondeur.
+    /// Visible tree rows and their depth.
     rows: Vec<(Target, usize)>,
     rows_scroll: UniformListScrollHandle,
     rename: Option<Rename>,
@@ -212,20 +212,20 @@ struct LiteApp {
     method: Entity<SelectState<Vec<Method>>>,
     env_select: Entity<SelectState<Vec<SharedString>>>,
     url: Entity<InputState>,
-    /// Corps, paramètres en bloc, en-têtes, scripts, environnement et variables GraphQL.
+    /// Body, bulk parameters, headers, scripts, environment and GraphQL variables.
     fields: [Field; 7],
     params: Entity<Table>,
     headers: Entity<Table>,
-    /// Onglets modifiés en texte plutôt que dans le tableau.
+    /// Tabs edited as text rather than in the table.
     bulk: HashSet<usize>,
     env_table: Entity<Table>,
-    /// Raison pour laquelle le tableau de l'environnement ne peut pas être repris.
+    /// Why the environment table cannot be applied.
     env_error: Option<SharedString>,
-    /// Éditeur affiché dans l'onglet Scripts.
+    /// Editor shown in the Scripts tab.
     script: usize,
     form: Entity<Table>,
     body_file: Entity<InputState>,
-    /// Le corps est affiché en deux éditeurs : requête et variables GraphQL.
+    /// The body is shown in two editors: GraphQL query and variables.
     graphql: bool,
     auth_fields: Vec<AuthField>,
     response: Entity<EditorState>,
@@ -233,10 +233,10 @@ struct LiteApp {
     icon: Arc<Image>,
     prefs: Preferences,
     prefs_open: bool,
-    /// Faux si le fichier de préférences est illisible : seul un choix de l'utilisateur le remplace.
+    /// False if the preferences file is unreadable: only a user choice replaces it.
     prefs_readable: bool,
     opened_scroll: ScrollHandle,
-    /// Focus par défaut : sans lui, les raccourcis attendent un clic dans un champ.
+    /// Default focus: without it, shortcuts wait for a click in a field.
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -269,19 +269,19 @@ fn pretty(bytes: &[u8]) -> String {
         return text;
     }
     let end = (0..=MAX_SHOWN).rev().find(|i| text.is_char_boundary(*i)).unwrap_or(0);
-    format!("{}\n\n[… affichage limité à 5 Mo sur {} Mo]", &text[..end], text.len() / 1024 / 1024)
+    format!("{}\n\n[… display limited to 5 MB of {} MB]", &text[..end], text.len() / 1024 / 1024)
 }
 
 fn size(bytes: usize) -> String {
     match bytes {
-        0..1024 => format!("{bytes} o"),
-        1024..1_048_576 => format!("{:.1} Ko", bytes as f64 / 1024.0),
-        _ => format!("{:.1} Mo", bytes as f64 / 1_048_576.0),
+        0..1024 => format!("{bytes} B"),
+        1024..1_048_576 => format!("{:.1} KB", bytes as f64 / 1024.0),
+        _ => format!("{:.1} MB", bytes as f64 / 1_048_576.0),
     }
 }
 
 fn line_hint(cx: &App) -> Div {
-    div().text_xs().text_color(cx.theme().muted_foreground).child("Une ligne par entrée : « nom: valeur ». « # » en début de ligne la désactive.")
+    div().text_xs().text_color(cx.theme().muted_foreground).child("One entry per line: “name: value”. A leading “#” disables it.")
 }
 
 impl LiteApp {
@@ -301,13 +301,13 @@ impl LiteApp {
         let headers = cx.new(|_| Table::new(scope.clone()));
         let env_table = cx.new(|_| Table::new(scope.clone()));
         let form = cx.new(|_| Table::new(scope.clone()));
-        let body_file = cx.new(|cx| InputState::new(window, cx).placeholder("chemin du fichier"));
-        let env_name = cx.new(|cx| InputState::new(window, cx).placeholder("Nom de l'environnement"));
+        let body_file = cx.new(|cx| InputState::new(window, cx).placeholder("file path"));
+        let env_name = cx.new(|cx| InputState::new(window, cx).placeholder("Environment name"));
         let mut subscriptions = vec![
             cx.subscribe_in(&url, window, |this, state, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.send(window, cx),
                 InputEvent::Change => {
-                    // Reporté aussitôt, pour l'aperçu de l'URL.
+                    // Applied at once, for the URL preview.
                     let url = state.read(cx).value().to_string();
                     this.edit_request(cx, |r| r.url = url);
                 }
@@ -323,7 +323,7 @@ impl LiteApp {
             }),
             cx.subscribe_in(&env_table, window, |this, table, _: &Edited, window, cx| {
                 match table.read(cx).vars() {
-                    // Le texte JSON reste la référence : le tableau ne fait que le réécrire.
+                    // The JSON text stays the reference: the table only rewrites it.
                     Ok(vars) => {
                         this.env_error = None;
                         let text = serde_json::to_string_pretty(&vars).unwrap_or_default();
@@ -349,7 +349,7 @@ impl LiteApp {
                 }
             }),
             cx.subscribe(&method, |this, select, _: &SelectEvent<Vec<Method>>, cx| {
-                // Reporté aussitôt pour que la liste et l'onglet changent de couleur.
+                // Applied at once so that the dropdown and the tab change color.
                 if let (Some(index), Some(method)) = (this.selected, select.read(cx).selected_value().cloned())
                     && let Kind::Request(r) = &mut this.collection_mut().nodes[index].kind
                 {
@@ -370,7 +370,7 @@ impl LiteApp {
         ];
         subscriptions.push(cx.observe_window_appearance(window, |this, window, cx| {
             Theme::sync_system_appearance(Some(window), cx);
-            // Les variables des éditeurs gardent sinon les couleurs de l'ancien mode.
+            // Otherwise the editor variables keep the colors of the previous mode.
             this.refresh_scope(cx);
         }));
         subscriptions.extend([&url, &body_file].into_iter().flat_map(|state| input::watch(state, cx)));
@@ -390,12 +390,12 @@ impl LiteApp {
                             this.fields[i].highlight(&this.scope.borrow(), cx);
                         }
                     }
-                    // Les indicateurs des onglets suivent la saisie.
+                    // The tab indicators follow the input.
                     cx.notify();
                 }
             })
         }));
-        // Tout changement d'onglet redessine la vue : les suivre ici évite d'en oublier un.
+        // Any tab change redraws the view: tracking them here avoids missing one.
         subscriptions.push(cx.observe_self(|this, cx| this.remember_opened(cx)));
         let view = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
@@ -405,7 +405,7 @@ impl LiteApp {
             .unwrap_or(true)
         });
         let (prefs, prefs_error) = match prefs::default_path().map(|path| Preferences::load(&path)) {
-            Some(Err(e)) => (Preferences::default(), Some(format!("Préférences ignorées : {e:#}"))),
+            Some(Err(e)) => (Preferences::default(), Some(format!("Preferences ignored: {e:#}"))),
             Some(Ok(prefs)) => (prefs, None),
             None => (Preferences::default(), None),
         };
@@ -483,31 +483,31 @@ impl LiteApp {
     fn save_prefs(&mut self, cx: &mut Context<Self>) {
         let saved = match prefs::default_path() {
             Some(path) => self.prefs.save(&path),
-            None => Err(anyhow::anyhow!("dossier de l'utilisateur introuvable")),
+            None => Err(anyhow::anyhow!("user folder not found")),
         };
         match saved {
             Ok(()) => self.prefs_readable = true,
-            Err(e) => self.message = Some(format!("Préférences non enregistrées : {e:#}").into()),
+            Err(e) => self.message = Some(format!("Preferences not saved: {e:#}").into()),
         }
         cx.notify();
     }
 
-    /// Fait défiler les requêtes ouvertes jusqu'à celle affichée.
+    /// Scrolls the open requests to the shown one.
     fn show_opened_tab(&self) {
         if let Some(position) = self.opened.iter().position(|key| Some(*key) == self.key()) {
-            // Chaque groupe commence par le nom de sa collection, qui compte dans la liste.
+            // Each group starts with the name of its collection, which counts in the list.
             let titles = self.opened[..=position].chunk_by(|a, b| a.book == b.book).count();
             self.opened_scroll.scroll_to_item(position + titles);
         }
     }
 
-    /// Réunit les onglets d'une même collection, dans l'ordre où les collections ont été ouvertes.
+    /// Groups the tabs of a collection together, in the order the collections were opened.
     fn group_opened(&mut self) {
         let books: Vec<usize> = self.opened.iter().map(|key| key.book).collect();
         self.opened.sort_by_key(|key| books.iter().position(|book| *book == key.book));
     }
 
-    /// Teinte d'une collection ; neutre pour les brouillons créés sans collection.
+    /// Tint of a collection; neutral for drafts created without a collection.
     fn book_color(&self, book: usize, cx: &App) -> Hsla {
         let rank = self.shown.iter().position(|b| *b == book);
         rank.map_or(cx.theme().muted_foreground, |rank| look::collection_color(rank, cx))
@@ -520,7 +520,7 @@ impl LiteApp {
         }
     }
 
-    /// Modifie la requête affichée.
+    /// Edits the shown request.
     fn edit_request(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Request)) {
         let Some(index) = self.selected else { return };
         if let Kind::Request(r) = &mut self.collection_mut().nodes[index].kind {
@@ -529,7 +529,7 @@ impl LiteApp {
         }
     }
 
-    /// Remplace les paramètres ou les en-têtes de la requête.
+    /// Replaces the parameters or headers of the request.
     fn edit_pairs(&mut self, tab: usize, pairs: Vec<Pair>, cx: &mut Context<Self>) {
         if tab == PARAMS_TAB {
             self.edit_request(cx, |r| r.params = pairs);
@@ -539,7 +539,7 @@ impl LiteApp {
         }
     }
 
-    /// Affiche les paramètres ou les en-têtes de la requête, dans le tableau et en texte.
+    /// Shows the parameters or headers of the request, in the table and as text.
     fn load_pairs(&mut self, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
         let (pairs, table) = match tab {
             PARAMS_TAB => (self.request().map(|r| r.params.clone()), &self.params),
@@ -551,7 +551,7 @@ impl LiteApp {
         self.fields[tab].highlight(&self.scope.borrow(), cx);
     }
 
-    /// Déplace les paramètres écrits dans l'URL vers le tableau.
+    /// Moves the parameters written in the URL to the table.
     fn import_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((url, params)) = self.request().and_then(|r| edit::split_query(&r.url, r.encode_url)) else { return };
         self.url.update(cx, |s, cx| s.set_value(url.clone(), window, cx));
@@ -562,7 +562,7 @@ impl LiteApp {
         self.load_pairs(PARAMS_TAB, window, cx);
     }
 
-    /// Affiche le corps de la requête dans l'éditeur qui convient à son type.
+    /// Shows the request body in the editor that suits its type.
     fn load_body(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (kind, body) = self.request().map_or((BodyType::None, Body::None), |r| (BodyType::of(r), r.body.clone()));
         let (mut text, mut variables, mut parts, mut path) = (String::new(), String::new(), vec![], String::new());
@@ -593,7 +593,7 @@ impl LiteApp {
     }
 
     fn change_body_type(&mut self, kind: BodyType, window: &mut Window, cx: &mut Context<Self>) {
-        // La saisie en cours est reprise dans le nouveau type.
+        // The current input is carried over to the new type.
         if !self.commit(cx) || self.request().is_none_or(|r| BodyType::of(r) == kind) {
             return;
         }
@@ -608,8 +608,8 @@ impl LiteApp {
             cx.notify();
         };
         if self.request().is_some_and(|r| edit::body_type_erases(r, kind)) {
-            let detail = format!("Il ne peut pas être converti en « {} ».", kind.label());
-            self.ask("Effacer le corps actuel ?", &detail, &["Effacer", "Annuler"], window, cx, move |this, answer, window, cx| {
+            let detail = format!("It cannot be converted to “{}”.", kind.label());
+            self.ask("Clear the current body?", &detail, &["Clear", "Cancel"], window, cx, move |this, answer, window, cx| {
                 if answer == 0 {
                     apply(this, window, cx);
                 }
@@ -647,12 +647,12 @@ impl LiteApp {
         &mut self.books[self.current].collection
     }
 
-    /// Requête affichée.
+    /// Shown request.
     fn key(&self) -> Option<Key> {
         self.selected.map(|node| Key { book: self.current, node })
     }
 
-    /// Élément dont l'authentification est affichée.
+    /// Item whose authentication is shown.
     fn target(&self) -> Option<Target> {
         match self.config {
             Some(Config::Auth(target)) => Some(target),
@@ -668,7 +668,7 @@ impl LiteApp {
         }
     }
 
-    /// Change l'authentification d'un élément et enregistre sa collection.
+    /// Changes the authentication of an item and saves its collection.
     fn set_auth(&mut self, target: Target, cx: &mut Context<Self>, change: impl FnOnce(&mut Value)) {
         change(match target {
             Target::Root(book) => &mut self.books[book].collection.auth,
@@ -684,7 +684,7 @@ impl LiteApp {
         }
     }
 
-    /// Affiche des réglages à la place de la requête.
+    /// Shows settings in place of the request.
     fn show_config(&mut self, config: Config, window: &mut Window, cx: &mut Context<Self>) {
         let book = match config {
             Config::Auth(Target::Root(book) | Target::Node(Key { book, .. })) => book,
@@ -702,7 +702,7 @@ impl LiteApp {
         cx.notify();
     }
 
-    /// Ferme les réglages. `false` si l'environnement en cours de modification est invalide.
+    /// Closes the settings. `false` if the environment being edited is invalid.
     fn leave_config(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(config) = self.config else { return true };
         if config == Config::Environments {
@@ -717,7 +717,7 @@ impl LiteApp {
         true
     }
 
-    /// Ferme les réglages et réaffiche la dernière requête.
+    /// Closes the settings and shows the last request again.
     fn close_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.leave_config(window, cx) && self.selected.is_none() {
             let back = self.back.filter(|key| self.opened.contains(key)).or(self.opened.last().copied());
@@ -727,7 +727,7 @@ impl LiteApp {
         }
     }
 
-    /// Crée les champs du type d'authentification de la requête.
+    /// Creates the fields of the request's authentication type.
     fn load_auth(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let auth = self.auth().clone();
         let fields = AUTH_TYPES.iter().find(|t| t.id == edit::auth_type(&auth)).map_or(&[][..], |t| t.fields);
@@ -765,8 +765,8 @@ impl LiteApp {
             cx.notify();
         };
         if edit::auth_is_filled(self.auth()) {
-            let detail = "Les informations saisies seront perdues.";
-            self.ask("Changer d'authentification ?", detail, &["Changer", "Annuler"], window, cx, move |this, answer, window, cx| {
+            let detail = "What you typed in will be lost.";
+            self.ask("Change the authentication?", detail, &["Change", "Cancel"], window, cx, move |this, answer, window, cx| {
                 if answer == 0 {
                     apply(this, window, cx);
                 }
@@ -776,7 +776,7 @@ impl LiteApp {
         }
     }
 
-    /// Pose une question puis appelle `then` avec l'indice de la réponse.
+    /// Asks a question, then calls `then` with the index of the answer.
     fn ask(
         &mut self,
         message: &str,
@@ -790,7 +790,7 @@ impl LiteApp {
             return;
         }
         self.asking = true;
-        // La dernière réponse est l'annulation, aussi déclenchée par Échap.
+        // The last answer is the cancellation, also triggered by Escape.
         let last = answers.len() - 1;
         let answers: Vec<_> = answers
             .iter()
@@ -818,13 +818,13 @@ impl LiteApp {
         self.refresh_scope(cx);
     }
 
-    /// Remplit le tableau depuis le texte JSON de l'environnement. `false` si ce texte est invalide.
+    /// Fills the table from the JSON text of the environment. `false` if that text is invalid.
     fn load_env_table(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let text = self.fields[ENV_TAB].state.read(cx).value();
         let vars = match serde_json::from_str(if text.trim().is_empty() { "{}" } else { &text }) {
             Ok(vars) => vars,
             Err(e) => {
-                self.message = Some(format!("Environnement : JSON invalide ({e})").into());
+                self.message = Some(format!("Environment: invalid JSON ({e})").into());
                 return false;
             }
         };
@@ -835,7 +835,7 @@ impl LiteApp {
 
     fn toggle_env_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.prefs.env_table {
-            // Le texte ne contient pas encore une saisie invalide : elle serait perdue.
+            // The text does not hold an invalid input yet: it would be lost.
             if self.env_error.is_some() {
                 return;
             }
@@ -848,7 +848,7 @@ impl LiteApp {
         self.save_prefs(cx);
     }
 
-    /// Recalcule les variables visibles, puis leur affichage partout.
+    /// Recomputes the visible variables, then their display everywhere.
     fn refresh_scope(&mut self, cx: &mut Context<Self>) {
         let live = serde_json::from_str(&self.fields[ENV_TAB].state.read(cx).value()).ok();
         let live = live.map(|vars| (self.edited_env, vars));
@@ -856,7 +856,7 @@ impl LiteApp {
         for i in TEMPLATED {
             self.fields[i].highlight(&self.scope.borrow(), cx);
         }
-        // Une pastille inchangée peut avoir une nouvelle valeur.
+        // An unchanged chip can have a new value.
         for state in [&self.url, &self.body_file].into_iter().chain(self.auth_fields.iter().map(|f| &f.state)) {
             input::mark(state, cx);
             state.update(cx, |_, cx| cx.notify());
@@ -866,7 +866,7 @@ impl LiteApp {
         }
     }
 
-    /// Vide les champs de la requête, quand aucune n'est affichée.
+    /// Empties the request fields, when none is shown.
     fn clear_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = None;
         self.runs.clear();
@@ -882,15 +882,15 @@ impl LiteApp {
         self.refresh_scope(cx);
     }
 
-    /// Ferme un onglet, après confirmation si une requête non enregistrée serait perdue.
+    /// Closes a tab, after confirmation if an unsaved request would be lost.
     fn close_tab(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
-        // Une saisie invalide compte aussi comme du contenu : l'erreur n'a pas à être signalée ici.
+        // An invalid input also counts as content: the error does not need reporting here.
         if !self.is_draft(key) || (self.sync(cx).is_ok() && self.is_blank(key)) {
             return self.drop_tab(key, window, cx);
         }
-        let question = format!("Fermer « {} » sans l'enregistrer ?", self.node(key).name);
-        let detail = "Cette requête n'est dans aucune collection : elle sera perdue.";
-        self.ask(&question, detail, &["Fermer sans enregistrer", "Annuler"], window, cx, move |this, answer, window, cx| {
+        let question = format!("Close “{}” without saving?", self.node(key).name);
+        let detail = "This request is in no collection: it will be lost.";
+        self.ask(&question, detail, &["Close without saving", "Cancel"], window, cx, move |this, answer, window, cx| {
             if answer == 0 {
                 this.drop_tab(key, window, cx);
             }
@@ -900,7 +900,7 @@ impl LiteApp {
     fn drop_tab(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
         let Some(position) = self.opened.iter().position(|k| *k == key) else { return };
         if self.key() == Some(key) {
-            // Le voisin de la même collection d'abord.
+            // The neighbor from the same collection first.
             let neighbours = [self.opened.get(position + 1).copied(), self.opened[..position].last().copied()];
             let mut neighbours = neighbours.into_iter().flatten();
             let next = neighbours.clone().find(|k| k.book == key.book).or_else(|| neighbours.next());
@@ -909,7 +909,7 @@ impl LiteApp {
                 None if self.commit(cx) => self.clear_request(window, cx),
                 None => {}
             }
-            // Un environnement invalide empêche de quitter la requête.
+            // An invalid environment prevents leaving the request.
             if self.key() == Some(key) {
                 return;
             }
@@ -970,7 +970,7 @@ impl LiteApp {
         cx.notify();
     }
 
-    /// Reporte les éditeurs dans la collection en mémoire. `false`, avec un message, si une saisie est invalide.
+    /// Applies the editors to the in-memory collection. `false`, with a message, if an input is invalid.
     fn commit(&mut self, cx: &mut Context<Self>) -> bool {
         let result = self.sync(cx);
         let valid = result.is_ok();
@@ -982,20 +982,20 @@ impl LiteApp {
         valid
     }
 
-    /// Comme `commit`, sans rien changer à l'écran. Une saisie invalide n'empêche pas de reporter les autres ;
-    /// l'erreur donne l'onglet concerné.
+    /// Like `commit`, without changing anything on screen. An invalid input does not prevent applying the others;
+    /// the error gives the tab concerned.
     fn sync(&mut self, cx: &App) -> Result<(), (usize, String)> {
         let mut result = Ok(());
         let collection = &mut self.books[self.current].collection;
         let previous = self.fields[ENV_TAB].loaded.clone();
         if let Some(error) = &self.env_error {
-            result = Err((ENV_TAB, format!("Environnement : {error}")));
+            result = Err((ENV_TAB, format!("Environment: {error}")));
         } else if let Some(text) = self.fields[ENV_TAB].changed(cx) {
             match serde_json::from_str(if text.trim().is_empty() { "{}" } else { &text }) {
                 Ok(data) => collection.envs[self.edited_env].data = data,
                 Err(e) => {
                     self.fields[ENV_TAB].loaded = previous;
-                    result = Err((ENV_TAB, format!("Environnement : JSON invalide ({e})")));
+                    result = Err((ENV_TAB, format!("Environment: invalid JSON ({e})")));
                 }
             }
         }
@@ -1012,7 +1012,7 @@ impl LiteApp {
                     Ok(body) => *text = body,
                     Err(e) => {
                         [self.fields[BODY_TAB].loaded, self.fields[VARIABLES].loaded] = previous;
-                        result = result.and(Err((BODY_TAB, format!("Variables GraphQL : JSON invalide ({e:#})"))));
+                        result = result.and(Err((BODY_TAB, format!("GraphQL variables: invalid JSON ({e:#})"))));
                     }
                 }
             }
@@ -1035,7 +1035,7 @@ impl LiteApp {
             if let Some(text) = params.changed(cx) {
                 r.params = from_lines(&text);
             }
-            // En GraphQL, l'éditeur ne contient qu'une partie du corps, reportée plus haut.
+            // In GraphQL, the editor only holds part of the body, applied above.
             if !self.graphql && let Some(text) = body.changed(cx) {
                 r.body = Body::Text(text.to_string());
             }
@@ -1043,7 +1043,7 @@ impl LiteApp {
         result
     }
 
-    /// Bouton des préférences et son panneau.
+    /// Preferences button and its panel.
     fn preferences(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         const LAYOUTS: [TabLayout; 2] = [TabLayout::Vertical, TabLayout::Horizontal];
         const RESPONSES: [ResponseLayout; 2] = [ResponseLayout::Below, ResponseLayout::Beside];
@@ -1056,30 +1056,30 @@ impl LiteApp {
                 this.prefs_open = *open;
                 cx.notify();
             }))
-            .trigger(Button::new("edit-preferences").ghost().small().icon(IconName::Settings).tooltip("Préférences (Ctrl+,)"))
+            .trigger(Button::new("edit-preferences").ghost().small().icon(IconName::Settings).tooltip("Preferences (Ctrl+,)"))
             .content(move |_, _, cx| {
                 let (view, response_view) = (view.clone(), view.clone());
                 v_flex()
                     .w(px(250.))
                     .gap_2()
                     .text_sm()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Préférences"))
-                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Requêtes ouvertes"))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Preferences"))
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Open requests"))
                     .child(
                         RadioGroup::vertical("tab-layout")
                             .selected_index(selected)
-                            .child(Radio::new("vertical").label("Onglets verticaux, à droite"))
-                            .child(Radio::new("horizontal").label("Onglets horizontaux, en haut"))
+                            .child(Radio::new("vertical").label("Vertical tabs, on the right"))
+                            .child(Radio::new("horizontal").label("Horizontal tabs, on top"))
                             .on_change(move |index, _, cx| {
                                 view.update(cx, |this, cx| this.set_tab_layout(LAYOUTS[*index], cx));
                             }),
                     )
-                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Réponse"))
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Response"))
                     .child(
                         RadioGroup::vertical("response-layout")
                             .selected_index(response)
-                            .child(Radio::new("below").label("Sous la requête"))
-                            .child(Radio::new("beside").label("À droite de la requête"))
+                            .child(Radio::new("below").label("Below the request"))
+                            .child(Radio::new("beside").label("Beside the request"))
                             .on_change(move |index, _, cx| {
                                 response_view.update(cx, |this, cx| this.set_response_layout(RESPONSES[*index], cx));
                             }),
@@ -1087,7 +1087,7 @@ impl LiteApp {
             })
     }
 
-    /// Requêtes ouvertes, en onglets verticaux ou horizontaux.
+    /// Open requests, as vertical or horizontal tabs.
     fn opened_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut tabs = vec![];
         for group in self.opened.chunk_by(|a, b| a.book == b.book) {
@@ -1096,7 +1096,7 @@ impl LiteApp {
         }
         let pane = div().id("opened").flex().track_scroll(&self.opened_scroll).children(tabs);
         let add = Button::new("new-draft").ghost().small().icon(IconName::Plus)
-            .tooltip("Nouvelle requête, sans l'enregistrer (Ctrl+N)")
+            .tooltip("New request, without saving it (Ctrl+N)")
             .on_click(cx.listener(|this, _, window, cx| this.new_draft(window, cx)));
         match self.prefs.tabs {
             TabLayout::Vertical => v_flex()
@@ -1104,20 +1104,20 @@ impl LiteApp {
                 .p(theme::GAP)
                 .child(
                     h_flex().flex_none().justify_between().pl_2().py_1()
-                        .child(div().text_sm().text_color(cx.theme().muted_foreground).child("Requêtes ouvertes"))
+                        .child(div().text_sm().text_color(cx.theme().muted_foreground).child("Open requests"))
                         .child(add),
                 )
                 .child(pane.flex_col().gap_1().flex_1().min_h_0().w_full().overflow_y_scroll()),
-            // La molette fait aussi défiler les onglets horizontaux.
+            // The wheel also scrolls horizontal tabs.
             TabLayout::Horizontal => {
                 h_flex().flex_none().w_full().p(theme::GAP).pb_0().gap_1().child(pane.min_w_0().gap_1().overflow_x_scroll()).child(add.flex_none())
             }
         }
     }
 
-    /// Nom de la collection au-dessus de ses onglets, ou à leur gauche.
+    /// Collection name above its tabs, or to their left.
     fn group_title(&self, book: usize, first: bool, cx: &App) -> Div {
-        let name = if book == 0 { "Sans collection".to_owned() } else { self.books[book].name() };
+        let name = if book == 0 { "No collection".to_owned() } else { self.books[book].name() };
         h_flex()
             .flex_none()
             .gap_2()
@@ -1145,8 +1145,8 @@ impl LiteApp {
         let selected = self.key() == Some(key) && self.config.is_none();
         let hover = theme.accent;
         let path = match (draft, key.book) {
-            (true, 0) => "Requête non enregistrée".to_owned(),
-            (true, book) => format!("Requête non enregistrée, avec l'environnement de « {} »", self.books[book].name()),
+            (true, 0) => "Unsaved request".to_owned(),
+            (true, book) => format!("Unsaved request, using the environment of “{}”", self.books[book].name()),
             _ => {
                 let mut path = vec![collection.name.as_str()];
                 path.extend(collection.ancestors(key.node).into_iter().map(|i| collection.nodes[i].name.as_str()));
@@ -1181,7 +1181,7 @@ impl LiteApp {
             .child(look::method_tag(method))
             .when(self.sending.contains(&key), |el| el.child(Spinner::new().xsmall()));
         if let Some(input) = rename {
-            // Assez large pour lire le nom, même dans un onglet horizontal étroit.
+            // Wide enough to read the name, even in a narrow horizontal tab.
             return tab.when(self.prefs.tabs == TabLayout::Horizontal, |el| el.w(px(260.))).child(input);
         }
         tab.child(div().flex_auto().min_w_0().truncate().when(draft, |el| el.italic()).child(node.name.clone()))
@@ -1197,7 +1197,7 @@ impl LiteApp {
             )
             .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| match event.click_count() {
-                // Le premier clic a déjà affiché la requête.
+                // The first click has already shown the request.
                 2 => this.rename_tab(key, window, cx),
                 1 => this.select(key, window, cx),
                 _ => {}
@@ -1205,7 +1205,7 @@ impl LiteApp {
             .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close_tab(key, window, cx)))
     }
 
-    /// Ce que contient l'onglet `tab` de la requête, saisie en cours comprise.
+    /// What the `tab` tab of the request contains, including the current input.
     fn content(&self, tab: usize, cx: &App) -> Content {
         let enabled = |pairs: &[Pair]| Content::count(pairs.iter().filter(|p| !p.disabled).count());
         if tab == AUTH_TAB {
@@ -1258,8 +1258,8 @@ impl LiteApp {
                         h_flex()
                             .h(px(20.))
                             .justify_between()
-                            .child(div().text_xs().text_color(theme.muted_foreground).child("Aperçu de l'URL"))
-                            .when(!url.is_empty(), |el| el.child(Clipboard::new("copy-url").value(url).tooltip("Copier l'URL"))),
+                            .child(div().text_xs().text_color(theme.muted_foreground).child("URL preview"))
+                            .when(!url.is_empty(), |el| el.child(Clipboard::new("copy-url").value(url).tooltip("Copy URL"))),
                     )
                     .child(
                         div()
@@ -1277,8 +1277,8 @@ impl LiteApp {
                     .flex_none()
                     .gap_2()
                     .child(
-                        Button::new("import-query").small().label("Importer depuis l'URL").disabled(!importable)
-                            .tooltip("Déplace les paramètres écrits dans l'URL vers cette liste")
+                        Button::new("import-query").small().label("Import from URL").disabled(!importable)
+                            .tooltip("Moves the parameters written in the URL to this list")
                             .on_click(cx.listener(|this, _, window, cx| this.import_query(window, cx))),
                     )
                     .child(self.bulk_button(PARAMS_TAB, cx)),
@@ -1287,7 +1287,7 @@ impl LiteApp {
     }
 
     fn bulk_button(&self, tab: usize, cx: &mut Context<Self>) -> Button {
-        let label = if self.bulk.contains(&tab) { "Édition en tableau" } else { "Édition en bloc" };
+        let label = if self.bulk.contains(&tab) { "Table edit" } else { "Bulk edit" };
         Button::new("bulk").small().label(label).on_click(cx.listener(move |this, _, window, cx| {
             if !this.bulk.remove(&tab) {
                 this.bulk.insert(tab);
@@ -1297,7 +1297,7 @@ impl LiteApp {
         }))
     }
 
-    /// Paramètres ou en-têtes, en tableau ou en texte.
+    /// Parameters or headers, as a table or as text.
     fn pairs(&self, tab: usize, cx: &App) -> Div {
         let table = if tab == PARAMS_TAB { &self.params } else { &self.headers };
         let pane = v_flex().flex_1().min_h_0().gap_2();
@@ -1331,10 +1331,10 @@ impl LiteApp {
         let table = self.prefs.env_table;
         let button = Button::new("env-table")
             .small()
-            .label(if table { "Édition en JSON" } else { "Édition en tableau" })
+            .label(if table { "JSON edit" } else { "Table edit" })
             .disabled(self.env_error.is_some())
             .on_click(cx.listener(|this, _, window, cx| this.toggle_env_table(window, cx)));
-        let error = self.env_error.clone().map(|e| div().text_sm().text_color(cx.theme().danger).child(format!("Non enregistré : {e}.")));
+        let error = self.env_error.clone().map(|e| div().text_sm().text_color(cx.theme().danger).child(format!("Not saved: {e}.")));
         let managing = self.config == Some(Config::Environments);
         v_flex()
             .flex_1()
@@ -1343,7 +1343,7 @@ impl LiteApp {
             .child(h_flex().flex_none().gap_2().child(button).when(!managing && self.current != 0, |el| {
                 let name = self.collection().env_label(self.edited_env);
                 el.child(
-                    Button::new("manage-envs").small().label("Gérer les environnements…")
+                    Button::new("manage-envs").small().label("Manage environments…")
                         .on_click(cx.listener(|this, _, window, cx| this.show_config(Config::Environments, window, cx))),
                 )
                 .child(div().min_w_0().truncate().text_sm().text_color(cx.theme().muted_foreground).child(name))
@@ -1352,7 +1352,7 @@ impl LiteApp {
             .child(if table { div().flex_1().min_h_0().child(self.env_table.clone()) } else { self.editor(ENV_TAB) })
     }
 
-    /// Choix du type de corps, au bout des onglets.
+    /// Body type choice, at the end of the tabs.
     fn body_menu(&self, request: &Request, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let kind = BodyType::of(request);
         let view = cx.entity();
@@ -1381,12 +1381,12 @@ impl LiteApp {
                     .gap_2()
                     .child(div().flex_1().min_w_0().child(input::view(&self.body_file, &self.scope).small()))
                     .child(
-                        Button::new("choose-body").small().label("Choisir…")
+                        Button::new("choose-body").small().label("Choose…")
                             .on_click(cx.listener(|this, _, window, cx| this.choose_body_file(window, cx))),
                     ),
             ),
             Body::None if kind == BodyType::None => {
-                pane.child(div().text_sm().text_color(muted).child("Cette requête n'envoie pas de corps."))
+                pane.child(div().text_sm().text_color(muted).child("This request sends no body."))
             }
             _ if self.graphql => pane
                 .child(self.editor(BODY_TAB))
@@ -1406,9 +1406,9 @@ impl LiteApp {
             let id = id.clone();
             move |mut menu, _, _| {
                 let types: Vec<&str> = AUTH_TYPES.iter().map(|t| t.id).collect();
-                // La racine n'a pas de parent dont hériter.
+                // The root has no parent to inherit from.
                 let others = if root { &["none"][..] } else { &["", "none"] };
-                for (group, choices) in [("Types d'authentification", &types[..]), ("Autre", others)] {
+                for (group, choices) in [("Authentication types", &types[..]), ("Other", others)] {
                     menu = menu.label(group);
                     for choice in choices {
                         let (view, choice) = (view.clone(), *choice);
@@ -1425,11 +1425,11 @@ impl LiteApp {
         let disabled = auth["disabled"] == true;
         let note = match id.as_str() {
             "" | "none" if root => None,
-            "none" => Some("Aucune authentification n'est envoyée, même si un parent en définit une.".to_owned()),
+            "none" => Some("No authentication is sent, even if a parent defines one.".to_owned()),
             "" => Some(self.inherited(target)),
-            _ if disabled => Some(format!("Désactivée. {}", self.inherited(target))),
+            _ if disabled => Some(format!("Disabled. {}", self.inherited(target))),
             _ if !AUTH_TYPES.iter().any(|t| t.id == id) => {
-                Some("Ce type est conservé dans le fichier, mais l'envoi échouera.".to_owned())
+                Some("This type is kept in the file, but sending will fail.".to_owned())
             }
             _ => None,
         };
@@ -1442,7 +1442,7 @@ impl LiteApp {
             .gap_2()
             .child(h_flex().flex_none().gap_3().child(menu).when(own, |el| {
                 el.child(
-                    Checkbox::new("auth-enabled").label("Activée").checked(!disabled)
+                    Checkbox::new("auth-enabled").label("Enabled").checked(!disabled)
                         .on_change(cx.listener(|this, on: &bool, _, cx| this.edit_auth("disabled", json!(!*on), cx))),
                 )
             }))
@@ -1454,7 +1454,7 @@ impl LiteApp {
                 let place = auth["addTo"].as_str().unwrap_or("header").to_owned();
                 let label = KEY_PLACES.iter().find(|(p, _)| *p == place).map_or(place.clone(), |(_, label)| (*label).into());
                 let view = cx.entity();
-                el.child(line("Ajouter à").child(Button::new("key-place").small().label(label).dropdown_caret(true).dropdown_menu(
+                el.child(line("Add to").child(Button::new("key-place").small().label(label).dropdown_caret(true).dropdown_menu(
                     move |mut menu, _, _| {
                         for (value, label) in KEY_PLACES {
                             let view = view.clone();
@@ -1469,22 +1469,22 @@ impl LiteApp {
             .when_some(note, |el, note| el.child(div().text_sm().text_color(muted).child(note)))
     }
 
-    /// Phrase décrivant l'authentification reçue du parent.
+    /// Sentence describing the authentication received from the parent.
     fn inherited(&self, target: Target) -> String {
         let Target::Node(key) = target else { return String::new() };
         match edit::inherited_auth(&self.books[key.book].collection, key.node) {
-            Some((_, "none")) | None => "Aucun parent ne définit d'authentification.".into(),
-            Some((name, id)) => format!("« {name} » fournit l'authentification : {}.", edit::auth_label(id)),
+            Some((_, "none")) | None => "No parent defines an authentication.".into(),
+            Some((name, id)) => format!("“{name}” provides the authentication: {}.", edit::auth_label(id)),
         }
     }
 
-    /// Méthode, URL et envoi, en un seul champ.
+    /// Method, URL and send button, in a single field.
     fn url_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let save = self.save_draft_button(cx);
         let theme = cx.theme();
         let none = self.selected.is_none();
         let focused = self.url.focus_handle(cx).is_focused(window);
-        // Le bouton suit l'arrondi du champ, bordure déduite.
+        // The button follows the rounding of the field, minus the border.
         let corner = theme.radius_lg - px(1.);
         div().flex_none().w_full().p(theme::GAP).child(
             theme::panel(cx)
@@ -1497,7 +1497,7 @@ impl LiteApp {
                 .child(div().flex_1().min_w_0().child(input::view(&self.url, &self.scope).appearance(false).disabled(none)))
                 .children(save)
                 .child(
-                    Button::new("send").primary().label("Envoyer").loading(self.is_sending()).disabled(none)
+                    Button::new("send").primary().label("Send").loading(self.is_sending()).disabled(none)
                         .rounded(ButtonRounded::None)
                         .rounded_r(corner)
                         .h_full()
@@ -1516,8 +1516,8 @@ impl LiteApp {
             (AUTH_TAB, Some(node), _) => self.auth_editor(Target::Node(Key { book: self.current, node }), cx),
             (HEADERS_TAB, Some(_), _) => self.headers_tab(cx),
             (SCRIPTS_TAB, Some(_), _) => self.scripts_tab(cx),
-            (ENV_TAB, Some(_), _) => div().flex_1().text_sm().child("Cette requête n'a pas d'environnement : aucune collection n'est ouverte."),
-            _ => div().flex_1().text_sm().child("Choisis une requête dans la liste de gauche, ou crées-en une avec Ctrl+N."),
+            (ENV_TAB, Some(_), _) => div().flex_1().text_sm().child("This request has no environment: no collection is open."),
+            _ => div().flex_1().text_sm().child("Choose a request in the list on the left, or create one with Ctrl+N."),
         };
         let body_menu = self.request().filter(|_| self.tab == BODY_TAB).map(|request| self.body_menu(request, cx));
         div().size_full().p(theme::GAP).child(theme::panel(cx).flex().flex_col().size_full()
@@ -1541,7 +1541,7 @@ impl LiteApp {
         let outcome = sent.map(|s| &s.outcome);
         let response = outcome.and_then(|o| o.response.as_ref());
         let status = match (self.is_sending(), response) {
-            (true, _) => div().child("Envoi…"),
+            (true, _) => div().child("Sending…"),
             (_, Some(r)) => h_flex()
                 .gap_4()
                 .child(
@@ -1553,7 +1553,7 @@ impl LiteApp {
                 .child(format!("{} ms", r.elapsed.as_millis()))
                 .child(size(sent.map_or(0, |s| s.size)))
                 .children(sent.map(|s| runs::date(s.at))),
-            _ => div().text_color(theme.muted_foreground).child("Aucune réponse"),
+            _ => div().text_color(theme.muted_foreground).child("No response"),
         };
         let (passed, total) = outcome.map_or((0, 0), |o| (o.tests.iter().filter(|t| t.status == "passed").count(), o.tests.len()));
         let lines: Vec<AnyElement> = match (self.response_tab, outcome) {
@@ -1588,14 +1588,14 @@ impl LiteApp {
         div().size_full().p(theme::GAP).child(theme::panel(cx).flex().flex_col().size_full()
             .child(
                 TabBar::new("response-tabs").underline().flex_none().px_3().selected_index(self.response_tab)
-                    .child(Tab::new().label("Réponse"))
+                    .child(Tab::new().label("Response"))
                     .child(
-                        Tab::new().label("En-têtes")
+                        Tab::new().label("Headers")
                             .when_some(Content::count(response.map_or(0, |r| r.headers.len())).badge(cx), |tab, badge| tab.suffix(badge)),
                     )
-                    .child(Tab::new().label(if total > 0 { format!("Console et tests ({passed}/{total})") } else { "Console et tests".into() })
+                    .child(Tab::new().label(if total > 0 { format!("Console and tests ({passed}/{total})") } else { "Console and tests".into() })
                         .when_some(Content::count(outcome.map_or(0, |o| o.logs.len())).badge(cx), |tab, badge| tab.suffix(badge)))
-                    .child(Tab::new().label("Historique").when_some(Content::count(self.runs.len()).badge(cx), |tab, badge| tab.suffix(badge)))
+                    .child(Tab::new().label("History").when_some(Content::count(self.runs.len()).badge(cx), |tab, badge| tab.suffix(badge)))
                     .on_click(cx.listener(|this, index: &usize, _, cx| {
                         this.response_tab = *index;
                         cx.notify();
@@ -1630,7 +1630,7 @@ impl Render for LiteApp {
             Some(Config::Auth(target)) => self.config_pane(target, cx).into_any_element(),
             Some(Config::Environments) => self.environments_pane(cx).into_any_element(),
             None => {
-                // Un identifiant par disposition : les tailles réglées dans l'une ne s'appliquent pas à l'autre.
+                // One identifier per layout: sizes set in one do not apply to the other.
                 let group = match self.prefs.response {
                     ResponseLayout::Below => v_resizable("request-over-response"),
                     ResponseLayout::Beside => h_resizable("request-response"),

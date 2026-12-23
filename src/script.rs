@@ -1,4 +1,4 @@
-//! Exécution des scripts dans QuickJS : pas d'accès au disque ni au système.
+//! Runs scripts in QuickJS: no access to the disk or the system.
 use crate::{http, render::Renderer};
 use anyhow::{Result, anyhow, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -11,10 +11,10 @@ use std::{
 };
 
 const PRELUDE: &str = include_str!("../assets/js/prelude.js");
-/// Temps maximal d'un script, appels `sendRequest` compris.
+/// Maximum time for a script, `sendRequest` calls included.
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MEMORY_LIMIT: usize = 256 * 1024 * 1024;
-/// Pile accordée au script ; le fil d'exécution en réserve le double.
+/// Stack given to the script; the thread reserves twice as much.
 const STACK: usize = 8 * 1024 * 1024;
 
 pub struct Log {
@@ -23,7 +23,7 @@ pub struct Log {
 }
 
 pub struct Outcome {
-    /// État renvoyé par `prelude.js`, ou `None` si le script n'a pas pu se terminer.
+    /// State returned by `prelude.js`, or `None` if the script could not finish.
     pub state: Option<Value>,
     pub error: Option<String>,
     pub logs: Vec<Log>,
@@ -40,7 +40,7 @@ fn library(name: String) -> Option<&'static str> {
     })
 }
 
-/// Enchaîne les scripts (collection, dossiers, requête) comme Insomnia.
+/// Chains the scripts (collection, folders, request) like Insomnia.
 pub fn join<'a>(scripts: impl IntoIterator<Item = &'a str>) -> Option<String> {
     let parts: Vec<String> = scripts
         .into_iter()
@@ -56,7 +56,7 @@ pub fn run(script: &str, state: &Value, client: &http::Client) -> Outcome {
         std::thread::Builder::new()
             .stack_size(STACK * 2)
             .spawn_scoped(scope, || run_here(script, state, client))
-            .map_or_else(|e| failed(e.to_string()), |t| t.join().unwrap_or_else(|_| failed("erreur interne".into())))
+            .map_or_else(|e| failed(e.to_string()), |t| t.join().unwrap_or_else(|_| failed("internal error".into())))
     })
 }
 
@@ -98,7 +98,7 @@ fn execute(script: &str, state: &Value, client: &http::Client, logs: Rc<RefCell<
             "__random",
             Function::new(ctx.clone(), |n: usize| {
                 let mut bytes = vec![0u8; n.min(65536)];
-                getrandom::fill(&mut bytes).expect("générateur aléatoire du système");
+                getrandom::fill(&mut bytes).expect("system random generator");
                 bytes
             })?,
         )?;
@@ -108,7 +108,7 @@ fn execute(script: &str, state: &Value, client: &http::Client, logs: Rc<RefCell<
                 let vars = serde_json::from_str(&vars).unwrap_or_default();
                 Renderer::new([&vars])
                     .text(&template)
-                    .map_err(|e| rquickjs::Exception::throw_message(&ctx, &format!("replaceIn : {e}")))
+                    .map_err(|e| rquickjs::Exception::throw_message(&ctx, &format!("replaceIn: {e}")))
             })?,
         )?;
         let client = client.clone();
@@ -133,10 +133,10 @@ fn execute(script: &str, state: &Value, client: &http::Client, logs: Rc<RefCell<
     })?;
 
     loop {
-        // Une tâche en échec n'empêche pas les suivantes de s'exécuter.
+        // A failing job does not prevent the next ones from running.
         context.with(|ctx| while ctx.drain_jobs().is_err() && !expired() {});
         if expired() {
-            bail!("script interrompu après {} s", TIMEOUT.as_secs());
+            bail!("script stopped after {} s", TIMEOUT.as_secs());
         }
         let wait = context.with(|ctx| -> Result<Option<i64>> {
             if ctx.globals().get::<_, Option<String>>("__outcome")?.is_some() {
@@ -146,7 +146,7 @@ fn execute(script: &str, state: &Value, client: &http::Client, logs: Rc<RefCell<
         })?;
         match wait {
             None => break,
-            Some(ms) if ms < 0 => bail!("le script attend une promesse qui ne se termine jamais"),
+            Some(ms) if ms < 0 => bail!("the script awaits a promise that never settles"),
             Some(ms) => {
                 let left = TIMEOUT.saturating_sub(start.elapsed());
                 std::thread::sleep(Duration::from_millis(ms as u64).min(left));

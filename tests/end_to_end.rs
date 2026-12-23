@@ -1,4 +1,4 @@
-//! Envois réels vers un petit serveur local qui renvoie ce qu'il reçoit.
+//! Real requests to a small local server that sends back what it receives.
 use sendwright::{
     http::Client,
     model::{Collection, Kind},
@@ -11,7 +11,7 @@ use std::{
     net::TcpListener,
 };
 
-/// `/echo` renvoie méthode, URL, en-têtes et corps ; `/status/N` renvoie N ; `/redirect` renvoie vers `/echo`.
+/// `/echo` returns method, URL, headers and body; `/status/N` returns N; `/redirect` redirects to `/echo`.
 fn server() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
@@ -66,7 +66,7 @@ fn fixture(name: &str) -> Collection {
     Collection::parse(&std::fs::read_to_string(path).unwrap().replace("http://127.0.0.1:4010", &server())).unwrap()
 }
 
-/// Requête unique avec un script pré-requête et un script post-réponse.
+/// Single request with a pre-request script and an after-response script.
 fn scripted(pre: &str, after: &str) -> (Collection, Outcome) {
     let doc = json!({ "type": "collection.insomnia.rest/5.0", "name": "T",
         "environments": { "name": "Base", "data": { "host": server(), "a": 1 } },
@@ -164,7 +164,7 @@ collection:
     assert_eq!(echo(&send("getbody"))["body"], "hi");
     assert_eq!(echo(&send("redirect"))["url"], "/echo");
     assert_eq!(send("noredirect").response.unwrap().status, 302);
-    assert!(send("missing").error.unwrap().contains("variable introuvable"));
+    assert!(send("missing").error.unwrap().contains("variable not found"));
     assert!(send("digest").error.unwrap().contains("digest"));
 }
 
@@ -211,7 +211,7 @@ fn simultaneous_runs_keep_each_other_variables() {
     let mut first = run(json!({ "kept": 1, "edited": 1, "token": "a" }));
     let mut second = run(json!({ "kept": 1, "edited": 2, "gone": 1, "other": "b" }));
     let mut idle = run(json!({ "kept": 1, "edited": 1, "gone": 1 }));
-    // Saisie de l'utilisateur pendant les envois.
+    // User input while requests are being sent.
     c.envs[0].data["edited"] = json!(3);
     assert!(first.apply(&mut c, &before));
     assert!(second.apply(&mut c, &before));
@@ -226,18 +226,18 @@ fn script_failures_are_reported() {
     let (_, o) = scripted("syntax error here", "");
     assert!(o.response.is_none() && o.error.is_some());
     let (_, o) = scripted("pm.environment.set('v', 1); await new Promise(() => {})", "");
-    assert!(o.error.unwrap().contains("promesse"));
+    assert!(o.error.unwrap().contains("promise"));
     let (_, o) = scripted("pm.environment.set('v', 1)", "null.x");
-    assert!(o.response.is_some() && o.error.unwrap().contains("post-réponse"));
+    assert!(o.response.is_some() && o.error.unwrap().contains("after-response"));
     let (_, o) = scripted("pm.execution.skipRequest()", "");
     assert!(o.response.is_none() && o.error.unwrap().contains("skipRequest"));
     let (_, o) = scripted("const f = () => f() + 1; f()", "");
     assert!(o.error.unwrap().contains("call stack"));
     let (_, o) = scripted("require('fs')", "");
-    assert!(o.error.unwrap().contains("non disponible"));
+    assert!(o.error.unwrap().contains("not available"));
 }
 
-/// Nécessite Internet : `cargo test -- --ignored`.
+/// Needs Internet access: `cargo test -- --ignored`.
 #[test]
 #[ignore]
 fn https_uses_the_system_certificates() {
@@ -246,7 +246,7 @@ fn https_uses_the_system_certificates() {
         pipeline::run(&Collection::parse(&doc.to_string()).unwrap(), 0, 0, &Client::default())
     };
     assert_eq!(send("https://example.com").response.unwrap().status, 200);
-    assert!(send("https://expired.badssl.com").error.unwrap().contains("échec de l'envoi"));
+    assert!(send("https://expired.badssl.com").error.unwrap().contains("sending failed"));
 }
 
 #[test]
@@ -258,7 +258,7 @@ fn saving_keeps_everything_that_was_not_edited() {
         assert_eq!(read(&updated(&source, &Collection::parse(&source).unwrap()).unwrap()), read(&source), "{name}");
     }
 
-    // L'ordre du fichier diffère de l'ordre d'affichage (sortKey).
+    // The file order differs from the display order (sortKey).
     let source = "type: collection.insomnia.rest/5.0
 unknown: { keep: true }
 collection:
@@ -283,7 +283,7 @@ collection:
     c.nodes[x].headers = vec![Pair { name: "A".into(), value: "yes".into(), disabled: true }];
     c.nodes[x].scripts.pre = "a\n\n  b: '#'\n".into();
     let Kind::Request(r) = &mut c.nodes[x].kind else { panic!() };
-    r.body = Body::Text("ligne\r\n\ttab é \u{1F600}".into());
+    r.body = Body::Text("line\r\n\ttab é \u{1F600}".into());
     c.envs[0].data.insert("token".into(), json!("012"));
     document.save(&mut c).unwrap();
     assert!(!document.changed_on_disk());
@@ -326,16 +326,16 @@ collection:
     };
     let who = |node, env| show(node, env, None, "{{ _.who }}");
     let ok = |value: &str, origin: &str| ("_.who".to_owned(), Ok(value.to_owned()), Some(origin.to_owned()));
-    assert_eq!(who(None, 0), ok("base", "environnement de base"));
-    assert_eq!(who(None, 1), ok("dev", "environnement « Dev »"));
-    assert_eq!(who(Some(find(&c, "r")), 1), ok("folder", "dossier « Folder »"));
-    // La saisie en cours remplace l'environnement affiché.
+    assert_eq!(who(None, 0), ok("base", "base environment"));
+    assert_eq!(who(None, 1), ok("dev", "environment “Dev”"));
+    assert_eq!(who(Some(find(&c, "r")), 1), ok("folder", "folder “Folder”"));
+    // The current input replaces the shown environment.
     let live = json!({ "who": "typed" }).as_object().cloned();
-    assert_eq!(show(None, 1, live.map(|vars| (1, vars)), "{{ _.who }}"), ok("typed", "environnement « Dev »"));
+    assert_eq!(show(None, 1, live.map(|vars| (1, vars)), "{{ _.who }}"), ok("typed", "environment “Dev”"));
     assert!(show(None, 0, None, "{{ _.url }}").1.unwrap().ends_with("/x"));
-    assert_eq!(show(None, 0, None, "{{ _['list'].a }}").2.unwrap(), "environnement de base");
+    assert_eq!(show(None, 0, None, "{{ _['list'].a }}").2.unwrap(), "base environment");
     let missing = show(None, 0, None, "{{ _.nope }}");
-    assert!(missing.1.unwrap_err().contains("introuvable") && missing.2.is_none());
+    assert!(missing.1.unwrap_err().contains("not found") && missing.2.is_none());
 }
 
 #[test]
@@ -363,7 +363,7 @@ fn preferences_survive_a_restart() {
     let saved = Preferences::load(&path).unwrap();
     assert_eq!((saved.tabs, saved.response), (TabLayout::Horizontal, ResponseLayout::Beside));
 
-    // Un champ d'une autre version est conservé.
+    // A field from another version is kept.
     std::fs::write(&path, r#"{ "futur": 1, "tabs": "horizontal" }"#).unwrap();
     let mut prefs = Preferences::load(&path).unwrap();
     prefs.tabs = TabLayout::Vertical;
@@ -371,7 +371,7 @@ fn preferences_survive_a_restart() {
     let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(saved, json!({ "futur": 1, "tabs": "vertical", "response": "below", "environment": "json" }));
 
-    std::fs::write(&path, "{ invalide").unwrap();
+    std::fs::write(&path, "{ invalid").unwrap();
     assert!(Preferences::load(&path).is_err());
     std::fs::remove_dir_all(&folder).unwrap();
 }
@@ -388,7 +388,7 @@ fn opened_requests_survive_a_restart() {
     prefs.save(&path).unwrap();
     assert_eq!(Preferences::load(&path).unwrap().opened(), all);
 
-    // Une entrée inexploitable n'empêche pas de lire les autres.
+    // An unusable entry does not prevent reading the others.
     std::fs::write(&path, r#"{ "opened": [1, { "collection": "a" }, { "collection": "a", "request": "req_2" }] }"#).unwrap();
     assert_eq!(Preferences::load(&path).unwrap().opened(), all[..1]);
     std::fs::remove_file(&path).unwrap();
@@ -418,7 +418,7 @@ collection:
         _ => panic!(),
     };
     assert_eq!(preview(0).unwrap(), "http://example.com/a%20b/1%2F2?q=%C3%A9");
-    assert!(preview(1).unwrap_err().contains("introuvable"));
+    assert!(preview(1).unwrap_err().contains("not found"));
 }
 
 #[test]
@@ -448,7 +448,7 @@ collection:
     let send = |c: &Collection, i| echo(&pipeline::run(c, i, 0, &Client::default()));
     assert_eq!(BodyType::of(request(&mut c, 0)), BodyType::Json);
 
-    // D'un texte à l'autre le contenu est gardé, l'en-tête suit.
+    // From one text type to another the content is kept and the header follows.
     assert!(!body_type_erases(request(&mut c, 0), BodyType::Xml) && body_type_erases(request(&mut c, 0), BodyType::Form));
     set_body_type(&mut c.nodes[0], BodyType::Xml);
     let e = send(&c, 0);
@@ -466,19 +466,19 @@ collection:
 
     set_body_type(&mut c.nodes[0], BodyType::File);
     assert_eq!(saved(&c)[0]["body"], json!({ "mimeType": "application/octet-stream", "fileName": "" }));
-    assert!(pipeline::run(&c, 0, 0, &Client::default()).error.unwrap().contains("aucun fichier"));
+    assert!(pipeline::run(&c, 0, 0, &Client::default()).error.unwrap().contains("no file"));
 
     set_body_type(&mut c.nodes[0], BodyType::None);
     assert!(c.nodes[0].headers.is_empty() && saved(&c)[0].get("body").is_none());
 
-    // Un formulaire garde ses champs, y compris ceux que l'application ne connaît pas.
+    // A form keeps its fields, including those unknown to the application.
     set_body_type(&mut c.nodes[1], BodyType::Multipart);
     let path = std::env::temp_dir().join(format!("sendwright-part-{}.txt", std::process::id()));
-    std::fs::write(&path, "contenu").unwrap();
+    std::fs::write(&path, "content").unwrap();
     let Body::Multipart(parts) = &mut request(&mut c, 1).body else { panic!() };
     parts.push(FormPart { name: "doc".into(), file: Some(path.display().to_string()), ..Default::default() });
     let e = send(&c, 1);
-    assert!(e["body"].as_str().unwrap().contains("contenu"));
+    assert!(e["body"].as_str().unwrap().contains("content"));
     assert!(e["headers"]["content-type"].as_str().unwrap().starts_with("multipart/form-data; boundary="));
     let params = &saved(&c)[1]["body"]["params"];
     assert_eq!((&params[0]["description"], &params[1]["type"]), (&json!("note"), &json!("file")));
@@ -560,7 +560,7 @@ collection:
     let new = c.append(Node::new_request("new"), Some(inner));
     c.nodes[folder].auth = new_auth("bearer");
     c.auth = new_auth("basic");
-    let expected = ["folder", "-y", "-y2", "-x", "-inner", "--new", "b", "b (copie)", "ws"];
+    let expected = ["folder", "-y", "-y2", "-x", "-inner", "--new", "b", "b (copy)", "ws"];
     assert_eq!(names(&c), expected);
     document.save(&mut c).unwrap();
     assert_eq!(names(&Document::open(&path).unwrap().1), expected);
@@ -571,7 +571,7 @@ collection:
     assert_eq!(saved["collection"][1]["meta"]["id"], json!(c.nodes[copy].id));
     assert_eq!((&saved["authentication"]["type"], &saved["collection"][2]["authentication"]["type"]), (&json!("basic"), &json!("bearer")));
 
-    // Les indices restent valables après un enregistrement, une suppression et une autre modification.
+    // Indices stay valid after a save, a deletion and another change.
     c.remove(b);
     let removed = c.remove(inner);
     assert_eq!(removed, [inner, new]);
@@ -583,7 +583,7 @@ collection:
     document.save(&mut c).unwrap();
     document.save(&mut c).unwrap();
     let (_, reopened) = Document::open(&path).unwrap();
-    assert_eq!(names(&reopened), ["folder", "-y", "-y2", "-x", "renamed (copie)", "ws"]);
+    assert_eq!(names(&reopened), ["folder", "-y", "-y2", "-x", "renamed (copy)", "ws"]);
     assert!(matches!(&reopened.nodes[find(&reopened, "y2")].kind, Kind::Request(r) if r.url == "changed"));
     let saved = read();
     assert_eq!((&saved["collection"][1]["custom"], &saved["collection"][1]["meta"]["id"]), (&json!(7), &json!(c.nodes[again].id)));
@@ -625,7 +625,7 @@ fn sort_of_a_collection_becomes_the_sort_of_the_workspace() {
     std::fs::write(&path, old.to_string()).unwrap();
     let mut prefs = Preferences::load(&path).unwrap();
     assert_eq!(prefs.sort(), Sort::NameDesc);
-    // Un choix, même celui par défaut, remplace les anciens réglages.
+    // A choice, even the default one, replaces the former settings.
     prefs.set_sort(Sort::Manual);
     prefs.save(&path).unwrap();
     assert_eq!(Preferences::load(&path).unwrap().sort(), Sort::Manual);
@@ -642,14 +642,14 @@ collection:
 environments: { name: Base, data: { host: 'http://127.0.0.1:1' } }
 ";
     let mut c = Collection::parse(source).unwrap();
-    let mut node = Node::new_request("Brouillon");
+    let mut node = Node::new_request("Draft");
     let Kind::Request(r) = &mut node.kind else { unreachable!() };
-    r.url = "{{ _.host }}/essai".into();
+    r.url = "{{ _.host }}/trial".into();
     let draft = c.add_detached(node.clone());
-    assert_eq!(pipeline::run(&c, draft, 0, &Client::default()).url, "http://127.0.0.1:1/essai");
-    assert!(!updated(source, &c).unwrap().contains("Brouillon"));
+    assert_eq!(pipeline::run(&c, draft, 0, &Client::default()).url, "http://127.0.0.1:1/trial");
+    assert!(!updated(source, &c).unwrap().contains("Draft"));
     c.append(node, None);
-    assert_eq!(updated(source, &c).unwrap().matches("Brouillon").count(), 1);
+    assert_eq!(updated(source, &c).unwrap().matches("Draft").count(), 1);
 }
 
 #[test]
@@ -683,7 +683,7 @@ collection:
     assert_eq!(names(&reopened, None), ["first", "one", "two", "G", "new", "last"]);
     assert_eq!(names(&reopened, Some(node(&reopened, "G"))), ["deep"]);
 
-    // Une seconde fois après l'enregistrement, avec un contenu modifié.
+    // A second time after saving, with changed content.
     c.dissolve(g);
     let deep = node(&c, "deep");
     c.nodes[deep].name = "renamed".into();
@@ -701,9 +701,9 @@ fn environments_are_managed_and_saved() {
     use sendwright::save::Document;
     let read = |path: &std::path::Path| serde_yaml_ng::from_str::<Value>(&std::fs::read_to_string(path).unwrap()).unwrap();
     let folder = std::env::temp_dir().join(format!("sendwright-envs-{}", std::process::id()));
-    let (mut document, mut c) = Document::create(&folder, "Neuve").unwrap();
-    assert_eq!((c.name.as_str(), c.envs.len(), c.nodes.len()), ("Neuve", 1, 0));
-    // Une collection sans changement n'est pas réécrite autrement.
+    let (mut document, mut c) = Document::create(&folder, "Fresh").unwrap();
+    assert_eq!((c.name.as_str(), c.envs.len(), c.nodes.len()), ("Fresh", 1, 0));
+    // A collection without changes is not rewritten differently.
     let blank = read(&document.path);
     document.save(&mut c).unwrap();
     assert_eq!(read(&document.path), blank);
@@ -723,22 +723,22 @@ environments:
     std::fs::write(&path, source).unwrap();
     let (mut document, mut c) = Document::open(&path).unwrap();
     let copy = c.duplicate_env(1);
-    c.envs[copy].data.insert("v".into(), json!("copie"));
-    let new = c.add_env("Neuf");
+    c.envs[copy].data.insert("v".into(), json!("copied"));
+    let new = c.add_env("New");
     c.envs[new].data.insert("n".into(), json!(1));
-    c.name = "Renommée".into();
+    c.name = "Renamed".into();
     document.save(&mut c).unwrap();
-    // Les enregistrements suivants partent du fichier déjà réécrit.
+    // Later saves start from the file already rewritten.
     c.envs[3].name = "B2".into();
     c.envs.remove(1);
     document.save(&mut c).unwrap();
     let saved = read(&path);
     std::fs::remove_dir_all(&folder).unwrap();
 
-    assert_eq!(saved["name"], "Renommée");
+    assert_eq!(saved["name"], "Renamed");
     let envs = saved["environments"]["subEnvironments"].as_array().unwrap();
     let summary: Vec<_> = envs.iter().map(|e| json!([e["name"], e["color"], e["data"]])).collect();
-    assert_eq!(json!(summary), json!([["A (copie)", "red", { "v": "copie" }], ["B2", "blue", { "v": "b" }], ["Neuf", null, { "n": 1 }]]));
+    assert_eq!(json!(summary), json!([["A (copy)", "red", { "v": "copied" }], ["B2", "blue", { "v": "b" }], ["New", null, { "n": 1 }]]));
     assert_eq!(envs[1]["meta"]["id"], "env_b");
     assert!(envs[0]["meta"]["id"] != "env_a" && envs[0]["meta"]["id"] == json!(c.envs[1].id));
 }
@@ -747,11 +747,11 @@ environments:
 fn history_keeps_the_last_runs() {
     use sendwright::history::{History, KEPT};
     let root = std::env::temp_dir().join(format!("sendwright-history-{}", std::process::id()));
-    let (_, outcome) = scripted("insomnia.environment.set('v', 1); console.log('avant\\nsuite')", "insomnia.test('ok', () => {})");
+    let (_, outcome) = scripted("insomnia.environment.set('v', 1); console.log('avant\\nmore')", "insomnia.test('ok', () => {})");
     let history = History::new(&root, "a.yaml", "req_1");
     assert!(history.entries().is_empty());
     for _ in 0..KEPT + 2 {
-        // Même date : chaque envoi est tout de même conservé à part.
+        // Same time: each run is still kept separately.
         history.record(1000, "POST", "Base", &outcome).unwrap();
     }
     let entries = history.entries();
@@ -761,13 +761,13 @@ fn history_keeps_the_last_runs() {
     let (entry, read) = history.read(entries[0].at).unwrap();
     let (sent, kept) = (outcome.response.as_ref().unwrap(), read.response.as_ref().unwrap());
     assert_eq!((&kept.body, &kept.headers, entry.size), (&sent.body, &sent.headers, sent.body.len()));
-    assert_eq!((read.logs[0].text.as_str(), read.tests[0].name.as_str()), ("avant\nsuite", "ok"));
+    assert_eq!((read.logs[0].text.as_str(), read.tests[0].name.as_str()), ("avant\nmore", "ok"));
 
-    let failed = Outcome { error: Some("hôte introuvable".into()), ..Default::default() };
+    let failed = Outcome { error: Some("host not found".into()), ..Default::default() };
     let other = History::new(&root, "b.yaml", "req_1");
     let at = other.record(5, "GET", "Base", &failed).unwrap();
     let (entry, read) = other.read(at).unwrap();
-    assert_eq!((entry.status, read.error.as_deref(), read.response.is_none()), (None, Some("hôte introuvable"), true));
+    assert_eq!((entry.status, read.error.as_deref(), read.response.is_none()), (None, Some("host not found"), true));
 
     history.clear().unwrap();
     assert_eq!((history.entries().len(), other.entries().len()), (0, 1));
@@ -782,7 +782,7 @@ fn workspace_preferences_survive_a_restart() {
     std::fs::create_dir_all(&folder).unwrap();
     let (path, known) = (folder.join("preferences.json"), folder.join("c.yaml").display().to_string());
     std::fs::write(&known, "").unwrap();
-    // Préférences d'une version à une seule collection : les fichiers encore présents sont repris.
+    // Preferences from a single-collection version: files still present are used.
     std::fs::write(&path, json!({ "collections": { &known: { "used": {} }, "absent.yaml": {} } }).to_string()).unwrap();
     let mut prefs = Preferences::load(&path).unwrap();
     assert_eq!(prefs.workspace(), [known.clone()]);

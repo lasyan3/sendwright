@@ -1,4 +1,4 @@
-// API de script `insomnia.*` / `pm.*` (sous-ensemble). L'état entre et sort en JSON.
+// `insomnia.*` / `pm.*` scripting API (subset). State goes in and out as JSON.
 (() => {
   const state = JSON.parse(__state);
   const show = v => {
@@ -9,7 +9,7 @@
   const log = level => (...args) => __log(level, args.map(show).join(' '));
   globalThis.console = { log: log('log'), info: log('info'), debug: log('debug'), warn: log('warn'), error: log('error') };
 
-  // Minuteries : exécutées par ordre d'échéance quand plus aucune promesse n'est en attente.
+  // Timers: run in order of due time once no promise is pending.
   let timers = [], timerId = 0;
   const schedule = (fn, ms, args, every) => {
     timers.push({ id: ++timerId, at: Date.now() + (+ms || 0), fn, args, every });
@@ -40,11 +40,11 @@
   };
 
   const cache = {};
-  let loading; // lodash lit lui-même `_` pendant son chargement
+  let loading; // lodash reads `_` itself while loading
   const loadLib = name => {
     if (!cache[name]) {
       const source = __lib(name);
-      if (!source) throw new Error(`require: module « ${name} » non disponible (disponibles : chai, lodash, crypto-js, uuid, moment)`);
+      if (!source) throw new Error(`require: module “${name}” is not available (available: chai, lodash, crypto-js, uuid, moment)`);
       let mod;
       loading = name;
       try { mod = new Function(`${source}; return __mod;`)(); } finally { loading = undefined; }
@@ -79,7 +79,7 @@
   const folders = state.folders.map(f => ({ id: f.id, name: f.name, environment: new Environment(f.name, f.environment) }));
   const locals = new Environment('variables', state.locals);
   const globals = new Environment('globals', {});
-  const scopes = () => [globals, base, environment, ...folders.map(f => f.environment), locals]; // priorité croissante
+  const scopes = () => [globals, base, environment, ...folders.map(f => f.environment), locals]; // increasing priority
   const variables = {
     has: k => scopes().some(s => s.has(k)),
     get: k => scopes().reverse().find(s => s.has(k))?.get(k),
@@ -101,7 +101,7 @@
     findValue: k => [...folders].reverse().find(f => f.environment.has(k))?.environment.get(k),
   };
 
-  // Listes clé/valeur (en-têtes, paramètres).
+  // Key/value lists (headers, parameters).
   class List {
     constructor(items, ignoreCase) {
       this._same = ignoreCase ? (a, b) => String(a).toLowerCase() === String(b).toLowerCase() : (a, b) => a === b;
@@ -174,7 +174,7 @@
     if (a.type === 'noauth') return { type: 'none' };
     if (a.type === 'bearer') return { type: 'bearer', token: list.token ?? '' };
     if (a.type === 'basic') return { type: 'basic', username: list.username ?? '', password: list.password ?? '' };
-    throw new Error(`auth « ${a.type} » non pris en charge dans les scripts`);
+    throw new Error(`“${a.type}” auth is not supported in scripts`);
   };
 
   const makeRequest = r => {
@@ -243,7 +243,7 @@
 
   const results = [], pending = [];
   const test = (name, fn) => {
-    const result = { name, status: 'pending' }; // garde l'ordre de déclaration
+    const result = { name, status: 'pending' }; // keeps the declaration order
     results.push(result);
     const run = (async () => {
       try { await fn(); result.status = 'passed'; }
@@ -257,7 +257,7 @@
   const execution = {
     skip: false, next: undefined,
     skipRequest() { this.skip = true; },
-    setNextRequest(n) { this.next = n; console.warn("setNextRequest n'a pas d'effet hors du runner"); },
+    setNextRequest(n) { this.next = n; console.warn("setNextRequest has no effect outside the runner"); },
     location: state.location,
   };
 

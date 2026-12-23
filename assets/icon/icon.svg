@@ -1,29 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
-  <!-- Chouette insomniaque : un œil grand ouvert, l'autre en croissant de lune, un éclair d'envoi pour bec. -->
+  <!-- The craftsman's ("wright") hammer; its head points forward like a send arrow. -->
   <defs>
-    <linearGradient id="nuit" x1="0" y1="0" x2="0.6" y2="1">
-      <stop offset="0" stop-color="#5b3fd6"/>
-      <stop offset="1" stop-color="#1d1650"/>
+    <linearGradient id="ground" x1="0" y1="0" x2="0.6" y2="1">
+      <stop offset="0" stop-color="#3b6cf0"/>
+      <stop offset="1" stop-color="#173a96"/>
     </linearGradient>
-    <linearGradient id="plumes" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#2b2170"/>
-      <stop offset="1" stop-color="#140f3a"/>
-    </linearGradient>
-    <clipPath id="pupille"><circle cx="172" cy="122" r="25"/></clipPath>
   </defs>
-  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#nuit)"/>
-  <!-- Tête et aigrettes -->
-  <path d="M36 44 C62 50 82 58 98 68 C117 61 139 61 158 68 C174 58 194 50 220 44 C216 66 218 82 222 102 C232 176 190 222 128 222 C66 222 24 176 34 102 C38 82 40 66 36 44 Z" fill="url(#plumes)"/>
-  <!-- Yeux -->
-  <circle cx="82" cy="122" r="44" fill="#ffc94d"/>
-  <circle cx="174" cy="122" r="44" fill="#ffc94d"/>
-  <circle cx="84" cy="122" r="25" fill="#140f3a"/>
-  <circle cx="93" cy="112" r="8" fill="#ffffff"/>
-  <circle cx="172" cy="122" r="25" fill="#140f3a"/>
-  <g clip-path="url(#pupille)">
-    <circle cx="172" cy="122" r="21" fill="#fff3cf"/>
-    <circle cx="180" cy="116" r="19" fill="#140f3a"/>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#ground)"/>
+  <g transform="rotate(45 128 128)">
+    <rect x="114" y="100" width="28" height="126" rx="12" fill="#ffb84d"/>
+    <path d="M66 56 H150 L196 80 L150 104 H66 Q58 104 58 96 V64 Q58 56 66 56 Z" fill="#ffffff"/>
   </g>
-  <!-- Bec -->
-  <path d="M135 146 L110 184 L126 184 L120 212 L147 172 L130 172 Z" fill="#34d399"/>
 </svg>

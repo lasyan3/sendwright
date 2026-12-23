@@ -1,4 +1,4 @@
-//! Envoi HTTP. Le client garde les connexions et les cookies de la session.
+//! HTTP sending. The client keeps the connections and cookies of the session.
 use anyhow::{Context, Result, anyhow, bail};
 use percent_encoding::{AsciiSet, CONTROLS, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::{Value, json};
@@ -10,7 +10,7 @@ use ureq::{
 };
 
 const MAX_BODY: u64 = 200 * 1024 * 1024;
-/// Caractères interdits dans une URL ; les séquences `%XX` existantes sont conservées.
+/// Characters not allowed in a URL; existing `%XX` sequences are kept.
 const UNSAFE: &AsciiSet = &CONTROLS.add(b' ').add(b'"').add(b'<').add(b'>').add(b'`').add(b'{').add(b'}').add(b'|').add(b'\\').add(b'^');
 const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~');
 
@@ -31,11 +31,11 @@ pub fn append_query(url: &str, query: &str) -> String {
     format!("{url}{glue}{query}{}", fragment.map(|f| format!("#{f}")).unwrap_or_default())
 }
 
-/// Ajoute `http://` au besoin, encode les caractères interdits et retire le fragment.
+/// Adds `http://` if needed, encodes forbidden characters and removes the fragment.
 pub fn complete_url(url: &str) -> Result<String> {
     let mut url = url.trim().to_owned();
     if url.is_empty() {
-        bail!("l'URL est vide");
+        bail!("the URL is empty");
     }
     if !url.contains("://") {
         url.insert_str(0, "http://");
@@ -44,7 +44,7 @@ pub fn complete_url(url: &str) -> Result<String> {
     Ok(url.split('#').next().unwrap_or_default().to_owned())
 }
 
-/// Requête entièrement rendue, prête à partir.
+/// Fully rendered request, ready to go.
 #[derive(Clone, Debug, Default)]
 pub struct Prepared {
     pub method: String,
@@ -88,7 +88,7 @@ impl Prepared {
         }
     }
 
-    /// Basic, Bearer et clé d'API. Les autres types sont refusés plutôt qu'ignorés.
+    /// Basic, Bearer and API key. Other types are refused rather than ignored.
     pub fn authenticate(&mut self, auth: &Value) -> Result<()> {
         use base64::{Engine, engine::general_purpose::STANDARD};
         let field = |k: &str| auth[k].as_str().unwrap_or_default().to_owned();
@@ -106,7 +106,7 @@ impl Prepared {
                 let prefix = if prefix.is_empty() { "Bearer" } else { prefix.trim() };
                 self.header("Authorization", format!("{prefix} {}", field("token")));
             }
-            "apikey" if field("key").trim().is_empty() => bail!("authentification : le nom de la clé d'API est vide"),
+            "apikey" if field("key").trim().is_empty() => bail!("authentication: the API key name is empty"),
             "apikey" => match auth["addTo"].as_str().unwrap_or("header") {
                 "header" => self.header(&field("key"), field("value")),
                 "queryParams" => self.url = append_query(&self.url, &form([(&*field("key"), &*field("value"))])),
@@ -117,14 +117,14 @@ impl Prepared {
                         None => self.header("Cookie", cookie),
                     }
                 }
-                other => bail!("clé d'API dans « {other} » non prise en charge"),
+                other => bail!("API key in “{other}” is not supported"),
             },
-            other => bail!("authentification « {other} » non prise en charge par ce prototype"),
+            other => bail!("“{other}” authentication is not supported by this prototype"),
         }
         Ok(())
     }
 
-    /// Requête issue de `insomnia.sendRequest`.
+    /// Request made by `insomnia.sendRequest`.
     pub fn from_script(r: &Value) -> Result<Self> {
         let list = |v: &Value| -> Vec<(String, String)> {
             v.as_array().into_iter().flatten().filter(|i| i["disabled"] != true)
@@ -146,7 +146,7 @@ impl Prepared {
                 out.body = Some(form(fields.iter().map(|(k, v)| (k.as_str(), v.as_str()))).into_bytes());
                 out.header("Content-Type", "application/x-www-form-urlencoded");
             }
-            Some(other) => bail!("sendRequest : corps « {other} » non pris en charge"),
+            Some(other) => bail!("sendRequest: “{other}” body is not supported"),
             None => {}
         }
         out.authenticate(&r["auth"])?;
@@ -161,7 +161,7 @@ pub struct Client {
 
 impl Default for Client {
     fn default() -> Self {
-        // Certificats du magasin Windows, pour accepter les autorités internes de l'entreprise.
+        // Certificates from the Windows store, to accept internal company authorities.
         let tls = TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build();
         let agent = Agent::config_builder()
             .http_status_as_error(false)
@@ -179,20 +179,20 @@ impl Default for Client {
 impl Client {
     pub fn send(&self, p: &Prepared) -> Result<Response> {
         let url = complete_url(&p.url)?;
-        let method = Method::from_bytes(p.method.as_bytes()).map_err(|_| anyhow!("méthode invalide : {}", p.method))?;
+        let method = Method::from_bytes(p.method.as_bytes()).map_err(|_| anyhow!("invalid method: {}", p.method))?;
         let mut request = Request::builder().method(method).uri(&url);
         for (name, value) in &p.headers {
-            let key = HeaderName::from_bytes(name.trim().as_bytes()).map_err(|_| anyhow!("en-tête invalide : {name}"))?;
-            let value = HeaderValue::from_bytes(value.as_bytes()).map_err(|_| anyhow!("valeur invalide pour {name}"))?;
+            let key = HeaderName::from_bytes(name.trim().as_bytes()).map_err(|_| anyhow!("invalid header: {name}"))?;
+            let value = HeaderValue::from_bytes(value.as_bytes()).map_err(|_| anyhow!("invalid value for {name}"))?;
             request = request.header(key, value);
         }
         let start = Instant::now();
         let sent = match &p.body {
-            Some(body) => self.run(request.body(&body[..]).with_context(|| format!("URL invalide : {url}"))?, p),
-            None => self.run(request.body(()).with_context(|| format!("URL invalide : {url}"))?, p),
+            Some(body) => self.run(request.body(&body[..]).with_context(|| format!("invalid URL: {url}"))?, p),
+            None => self.run(request.body(()).with_context(|| format!("invalid URL: {url}"))?, p),
         };
-        let mut response = sent.map_err(|e| anyhow!("échec de l'envoi : {e}"))?;
-        let body = response.body_mut().with_config().limit(MAX_BODY).read_to_vec().context("lecture de la réponse")?;
+        let mut response = sent.map_err(|e| anyhow!("sending failed: {e}"))?;
+        let body = response.body_mut().with_config().limit(MAX_BODY).read_to_vec().context("reading the response")?;
         let status = response.status();
         Ok(Response {
             status: status.as_u16(),

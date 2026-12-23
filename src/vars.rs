@@ -1,4 +1,4 @@
-//! Variables visibles depuis une requête, pour l'affichage : valeur et provenance de chaque `{{ … }}`.
+//! Variables visible from a request, for display: value and origin of each `{{ … }}`.
 use crate::{
     http,
     model::{Collection, Kind, Request, Vars},
@@ -7,25 +7,25 @@ use crate::{
 };
 use std::ops::Range;
 
-/// Au-delà, la valeur affichée est coupée.
+/// Beyond this, the displayed value is cut.
 const MAX_VALUE: usize = 400;
 
 pub struct Variable {
-    /// Contenu de la balise, par exemple `_.host`.
+    /// Content of the tag, for example `_.host`.
     pub label: String,
-    /// Valeur rendue, ou raison de l'échec.
+    /// Rendered value, or why it failed.
     pub value: Result<String, String>,
-    /// Environnement ou dossier qui définit la variable.
+    /// Environment or folder that defines the variable.
     pub origin: Option<String>,
 }
 
 pub struct Scope {
     renderer: Renderer,
-    /// De la priorité la plus faible à la plus forte, comme à l'envoi.
+    /// From lowest to highest priority, as when sending.
     layers: Vec<(String, Vars)>,
 }
 
-/// Positions des balises `{{ … }}` et `{% … %}` du texte, en octets.
+/// Positions of the `{{ … }}` and `{% … %}` tags in the text, in bytes.
 pub fn tags(text: &str) -> Vec<Range<usize>> {
     let mut out = vec![];
     let mut at = 0;
@@ -38,7 +38,7 @@ pub fn tags(text: &str) -> Vec<Range<usize>> {
                 continue;
             }
         };
-        // Une balise tient sur une ligne ; sinon `{{` est du texte ordinaire.
+        // A tag fits on one line; otherwise `{{` is ordinary text.
         let line = text[start..].find('\n').map_or(text.len(), |i| start + i);
         match text[start + 2..line].find(close) {
             Some(i) => {
@@ -51,7 +51,7 @@ pub fn tags(text: &str) -> Vec<Range<usize>> {
     out
 }
 
-/// Premier nom de l'expression : `host` pour `_.host.name`, `_['host']` ou `host | upper`.
+/// First name of the expression: `host` for `_.host.name`, `_['host']` or `host | upper`.
 fn first_name(expression: &str) -> &str {
     let e = expression.strip_prefix('_').filter(|r| r.starts_with(['.', '['])).unwrap_or(expression);
     let e = e.trim_start_matches(['.', '[', '\'', '"']);
@@ -64,25 +64,25 @@ fn first_name(expression: &str) -> &str {
 }
 
 impl Scope {
-    /// `live` : environnement en cours de modification et son contenu, s'il est valide.
+    /// `live`: environment being edited and its content, if valid.
     pub fn new(collection: &Collection, node: Option<usize>, env: usize, live: Option<(usize, Vars)>) -> Self {
         let mut layers = vec![];
         for index in if env == 0 { vec![0] } else { vec![0, env] } {
             let Some(e) = collection.envs.get(index) else { continue };
-            let name = if index == 0 { "environnement de base".into() } else { format!("environnement « {} »", e.name) };
+            let name = if index == 0 { "base environment".into() } else { format!("environment “{}”", e.name) };
             let data = live.as_ref().filter(|(edited, _)| *edited == index).map_or(&e.data, |(_, vars)| vars);
             layers.push((name, data.clone()));
         }
         for i in node.map(|n| collection.ancestors(n)).unwrap_or_default() {
             let folder = &collection.nodes[i];
             if let Kind::Folder { vars } = &folder.kind {
-                layers.push((format!("dossier « {} »", folder.name), vars.clone()));
+                layers.push((format!("folder “{}”", folder.name), vars.clone()));
             }
         }
         Self { renderer: Renderer::new(layers.iter().map(|(_, vars)| vars)), layers }
     }
 
-    /// URL qui serait appelée, hors scripts et authentification.
+    /// URL that would be called, without scripts and authentication.
     pub fn url(&self, request: &Request) -> Result<String, String> {
         pipeline::url(request, &self.renderer).and_then(|url| http::complete_url(&url)).map_err(|e| format!("{e:#}"))
     }

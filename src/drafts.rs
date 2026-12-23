@@ -1,6 +1,6 @@
-//! Brouillons : requêtes ouvertes et exécutables qui n'appartiennent pas encore au fichier d'une collection.
-//! Un brouillon est un nœud détaché de l'arborescence : il profite des variables et de l'authentification
-//! de sa collection, mais l'enregistrement, qui part des racines, ne l'écrit pas.
+//! Drafts: open, sendable requests that do not belong to a collection file yet.
+//! A draft is a node detached from the tree: it uses the variables and authentication
+//! of its collection, but saving starts from the roots and so does not write it.
 use crate::{Key, LiteApp, Target};
 use gpui_kit::component::{
     Disableable as _,
@@ -10,9 +10,9 @@ use gpui_kit::component::{
 use gpui_kit::*;
 use sendwright::model::{Kind, Node, Scripts};
 
-const NAME: &str = "Nouvelle requête";
+const NAME: &str = "New request";
 
-/// Emplacement d'enregistrement : collection, dossier (ou racine) et intitulé.
+/// Where to save: collection, folder (or root) and label.
 type Place = (usize, Option<usize>, String);
 
 impl LiteApp {
@@ -20,7 +20,7 @@ impl LiteApp {
         self.drafts.contains(&key)
     }
 
-    /// Collection dont un nouveau brouillon utilise l'environnement ; 0 si aucune n'est ouverte.
+    /// Collection whose environment a new draft uses; 0 if none is open.
     fn draft_book(&self) -> usize {
         match self.current {
             0 => self.shown.iter().copied().find(|i| self.books[*i].document.is_some()).unwrap_or(0),
@@ -43,7 +43,7 @@ impl LiteApp {
         }
     }
 
-    /// Un brouillon encore vide peut disparaître sans question.
+    /// A draft that is still empty can go away without a question.
     pub fn is_blank(&self, key: Key) -> bool {
         let node = self.node(key);
         node.kind == Node::new_request("").kind
@@ -52,12 +52,12 @@ impl LiteApp {
             && node.scripts == Scripts::default()
     }
 
-    /// Nombre de brouillons qui seraient perdus en quittant.
+    /// Number of drafts that quitting would lose.
     pub fn unsaved_drafts(&self) -> usize {
         self.drafts.iter().filter(|key| !self.is_blank(**key)).count()
     }
 
-    /// Ajoute un brouillon à une collection, où il devient une requête comme les autres.
+    /// Adds a draft to a collection, where it becomes a request like any other.
     fn save_draft(&mut self, key: Key, book: usize, parent: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         if self.sending.contains(&key) || !self.is_draft(key) || self.books[book].document.is_none() || !self.commit(cx) {
             return;
@@ -83,17 +83,17 @@ impl LiteApp {
         }
     }
 
-    /// Enregistre le brouillon affiché à la racine de sa collection.
+    /// Saves the shown draft at the root of its collection.
     pub fn save_shown_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(key) = self.key().filter(|key| self.config.is_none() && self.is_draft(*key)) else { return };
         match self.draft_book() {
-            0 => self.message = Some("Crée ou ouvre d'abord une collection pour y enregistrer cette requête.".into()),
+            0 => self.message = Some("Create or open a collection first to save this request in it.".into()),
             book => self.save_draft(key, book, None, window, cx),
         }
         cx.notify();
     }
 
-    /// Collections et dossiers où enregistrer un brouillon, dans l'ordre de l'arbre.
+    /// Collections and folders where a draft can be saved, in tree order.
     fn places(&self) -> Vec<Place> {
         let mut places = vec![];
         for book in self.sorted_books() {
@@ -101,7 +101,7 @@ impl LiteApp {
             if file.document.is_none() {
                 continue;
             }
-            places.push((book, None, "Racine de la collection".to_owned()));
+            places.push((book, None, "Collection root".to_owned()));
             let (sort, used) = (self.prefs.sort(), self.prefs.used(&file.path));
             let children = |parent| file.collection.sorted(parent, sort, &used).into_iter().rev();
             let mut stack: Vec<_> = children(None).map(|node| (node, 1)).collect();
@@ -116,17 +116,17 @@ impl LiteApp {
         places
     }
 
-    /// Bouton de la barre d'URL pour choisir où enregistrer le brouillon affiché.
+    /// URL bar button that chooses where to save the shown draft.
     pub fn save_draft_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let key = self.key().filter(|key| self.is_draft(*key))?;
         let view = cx.entity();
-        let button = Button::new("save-draft").ghost().label("Enregistrer dans").dropdown_caret(true);
+        let button = Button::new("save-draft").ghost().label("Save to").dropdown_caret(true);
         Some(button.rounded(ButtonRounded::None).h_full().disabled(self.is_sending()).dropdown_menu(move |mut menu, _, cx| {
             let this = view.read(cx);
             let places: Vec<_> = this.places().into_iter().map(|place| (this.books[place.0].name(), place)).collect();
             if places.is_empty() {
                 let view = view.clone();
-                return menu.label("Aucune collection ouverte").item(PopupMenuItem::new("Nouvelle collection").on_click(
+                return menu.label("No collection open").item(PopupMenuItem::new("New collection").on_click(
                     move |_, window, cx| view.update(cx, |this, cx| this.new_collection(Target::Workspace, window, cx)),
                 ));
             }

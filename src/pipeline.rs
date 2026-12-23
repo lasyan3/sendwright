@@ -1,4 +1,4 @@
-//! Déroulé d'un envoi : scripts pré-requête, rendu, HTTP, scripts post-réponse.
+//! Steps of a run: pre-request scripts, rendering, HTTP, after-response scripts.
 use crate::{
     edit,
     http::{self, Client, Prepared, Response},
@@ -22,14 +22,14 @@ pub struct Outcome {
     pub error: Option<String>,
     pub tests: Vec<Test>,
     pub logs: Vec<Log>,
-    /// Variables modifiées par les scripts, à réinjecter dans la collection.
+    /// Variables changed by the scripts, to put back into the collection.
     pub envs: Vec<(usize, Vars)>,
     pub folders: Vec<(usize, Vars)>,
 }
 
 impl Outcome {
-    /// Conserve les variables écrites par les scripts pour les envois suivants. Vrai si l'une a changé.
-    /// `before` : la collection au départ de l'envoi. Une variable modifiée depuis, à la main ou par un autre envoi, est gardée.
+    /// Keeps the variables written by the scripts for the next runs. True if one has changed.
+    /// `before`: the collection when sending started. A variable changed since, by hand or by another run, is kept.
     pub fn apply(&mut self, collection: &mut Collection, before: &Collection) -> bool {
         let mut changed = false;
         for (i, vars) in self.envs.drain(..) {
@@ -44,7 +44,7 @@ impl Outcome {
     }
 }
 
-/// Reporte dans `current` ce qui a changé entre `before` et `after`.
+/// Applies to `current` what changed between `before` and `after`.
 fn merge(current: &mut Vars, before: &Vars, after: Vars) -> bool {
     let mut changed = false;
     for (name, value) in before {
@@ -76,10 +76,10 @@ struct Run<'a> {
     out: Outcome,
 }
 
-/// `env` : 0 pour l'environnement de base, sinon l'indice du sous-environnement.
+/// `env`: 0 for the base environment, otherwise the index of the sub-environment.
 pub fn run(collection: &Collection, node: usize, env: usize, client: &Client) -> Outcome {
     let Kind::Request(request) = &collection.nodes[node].kind else {
-        return Outcome { error: Some("type de requête non pris en charge".into()), ..Default::default() };
+        return Outcome { error: Some("request type not supported".into()), ..Default::default() };
     };
     let folder_vars = |i: usize| match &collection.nodes[i].kind {
         Kind::Folder { vars } => vars.clone(),
@@ -109,17 +109,17 @@ pub fn run(collection: &Collection, node: usize, env: usize, client: &Client) ->
 impl Run<'_> {
     fn execute(&mut self) -> Result<()> {
         if self.script(false)? {
-            bail!("requête annulée par le script (skipRequest)");
+            bail!("request cancelled by the script (skipRequest)");
         }
         let prepared = self.prepare()?;
         self.out.url = prepared.url.clone();
         self.out.response = Some(self.client.send(&prepared)?);
-        // La réponse reste affichée même si le script post-réponse échoue.
+        // The response stays visible even if the after-response script fails.
         self.script(true)?;
         Ok(())
     }
 
-    /// Exécute les scripts de la collection, des dossiers puis de la requête. Renvoie `skipRequest`.
+    /// Runs the scripts of the collection, the folders, then the request. Returns `skipRequest`.
     fn script(&mut self, after: bool) -> Result<bool> {
         let nodes = self.folders.iter().map(|(i, _)| &self.collection.nodes[*i].scripts);
         let all = std::iter::once(&self.collection.scripts).chain(nodes).chain([&self.node.scripts]);
@@ -132,9 +132,9 @@ impl Run<'_> {
         if let Some(state) = &result.state {
             self.absorb(state, after);
         }
-        let label = if after { "script post-réponse" } else { "script pré-requête" };
+        let label = if after { "after-response script" } else { "pre-request script" };
         match (result.error, result.state) {
-            (Some(e), _) => Err(anyhow!("{label} : {e}")),
+            (Some(e), _) => Err(anyhow!("{label}: {e}")),
             (None, state) => Ok(state.is_some_and(|s| s["skip"] == true)),
         }
     }
@@ -231,10 +231,10 @@ impl Run<'_> {
             ..Default::default()
         };
 
-        // En-têtes : collection, dossiers, puis requête. Une même clé est remplacée par le niveau le plus proche.
+        // Headers: collection, folders, then request. The same key is replaced by the closest level.
         let inherited = self.folders.iter().map(|(i, _)| &self.collection.nodes[*i].headers);
         for level in std::iter::once(&self.collection.headers).chain(inherited).chain([&self.node.headers]) {
-            let level = pairs(level).context("en-têtes")?;
+            let level = pairs(level).context("headers")?;
             out.headers.retain(|(k, _)| !level.iter().any(|(n, _)| n.eq_ignore_ascii_case(k)));
             out.headers.extend(level);
         }
@@ -244,15 +244,15 @@ impl Run<'_> {
         out.body = match &r.body {
             Body::None => None,
             Body::Text(t) if t.is_empty() => None,
-            Body::Text(t) => Some(body_vars(t).context("corps")?.into_bytes()),
+            Body::Text(t) => Some(body_vars(t).context("body")?.into_bytes()),
             Body::Form(f) => {
-                let f = pairs(f).context("corps")?;
+                let f = pairs(f).context("body")?;
                 Some(http::form(f.iter().map(|(k, v)| (k.as_str(), v.as_str()))).into_bytes())
             }
-            Body::File(path) if path.is_empty() => bail!("corps : aucun fichier choisi"),
+            Body::File(path) if path.is_empty() => bail!("body: no file chosen"),
             Body::File(path) => {
                 let path = vars.text(path)?;
-                Some(std::fs::read(&path).with_context(|| format!("lecture de {path}"))?)
+                Some(std::fs::read(&path).with_context(|| format!("reading {path}"))?)
             }
             Body::Multipart(parts) => {
                 let mut seed = [0u8; 16];
@@ -267,7 +267,7 @@ impl Run<'_> {
                             let path = vars.text(path)?;
                             let file = std::path::Path::new(&path).file_name().unwrap_or_default().to_string_lossy();
                             head += &format!("; filename=\"{file}\"\r\nContent-Type: application/octet-stream");
-                            std::fs::read(&path).with_context(|| format!("lecture de {path}"))?
+                            std::fs::read(&path).with_context(|| format!("reading {path}"))?
                         }
                         None => vars.text(&part.value)?.into_bytes(),
                     };
@@ -286,25 +286,25 @@ impl Run<'_> {
             out.header("Content-Type", mime);
         }
 
-        // Authentification : la requête, sinon le dossier le plus proche, sinon la collection.
+        // Authentication: the request, else the closest folder, else the collection.
         let folders = self.folders.iter().rev().map(|(i, _)| &self.collection.nodes[*i].auth);
         let auth = std::iter::once(&self.node.auth)
             .chain(folders)
             .chain([&self.collection.auth])
             .find(|a| is_active(a));
         if let Some(auth) = auth {
-            out.authenticate(&vars.value(auth).context("authentification")?)?;
+            out.authenticate(&vars.value(auth).context("authentication")?)?;
         }
         Ok(out)
     }
 }
 
-/// Vrai si l'authentification s'applique ; sinon celle du parent est utilisée.
+/// True if the authentication applies; otherwise the parent's one is used.
 pub fn is_active(auth: &Value) -> bool {
     auth["type"].as_str().is_some_and(|t| !t.is_empty()) && auth["disabled"] != true
 }
 
-/// Entrées actives et nommées, variables remplacées.
+/// Active, named entries with their variables replaced.
 fn rendered(list: &[Pair], vars: &Renderer) -> Result<Vec<(String, String)>> {
     list.iter()
         .filter(|p| !p.disabled && !p.name.trim().is_empty())
@@ -312,13 +312,13 @@ fn rendered(list: &[Pair], vars: &Renderer) -> Result<Vec<(String, String)>> {
         .collect()
 }
 
-/// URL de la requête avec ses paramètres.
+/// URL of the request with its parameters.
 pub(crate) fn url(r: &Request, vars: &Renderer) -> Result<String> {
     let mut url = vars.text(&r.url).context("URL")?;
-    for (name, value) in rendered(&r.path_params, vars).context("paramètres de chemin")? {
+    for (name, value) in rendered(&r.path_params, vars).context("path parameters")? {
         url = replace_path_param(&url, &name, &http::encode(&value));
     }
-    let params = rendered(&r.params, vars).context("paramètres")?;
+    let params = rendered(&r.params, vars).context("parameters")?;
     let query = if r.encode_url {
         http::form(params.iter().map(|(k, v)| (k.as_str(), v.as_str())))
     } else {
@@ -327,7 +327,7 @@ pub(crate) fn url(r: &Request, vars: &Renderer) -> Result<String> {
     Ok(http::append_query(&url, &query))
 }
 
-/// Remplace le segment `:nom` du chemin.
+/// Replaces the `:name` segment of the path.
 fn replace_path_param(url: &str, name: &str, value: &str) -> String {
     let (path, rest) = url.find(['?', '#']).map_or((url, ""), |i| url.split_at(i));
     let marker = format!(":{name}");

@@ -1,4 +1,4 @@
-//! Préférences de l'application, dans un fichier JSON propre à l'utilisateur.
+//! Application preferences, in a per-user JSON file.
 use crate::{save::replace_file, tree::Sort};
 use anyhow::{Context, Result};
 use serde_json::{Map, Value, json};
@@ -9,33 +9,33 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Emplacement des requêtes ouvertes.
+/// Where open requests are shown.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum TabLayout {
-    /// À droite de la fenêtre.
+    /// On the right of the window.
     #[default]
     Vertical,
-    /// Au-dessus de la requête.
+    /// Above the request.
     Horizontal,
 }
 
-/// Emplacement de la réponse.
+/// Where the response is shown.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum ResponseLayout {
-    /// Sous la requête : plus de largeur pour les longues lignes.
+    /// Below the request: more width for long lines.
     #[default]
     Below,
-    /// À droite de la requête.
+    /// To the right of the request.
     Beside,
 }
 
-/// Requête ouverte, retrouvée au prochain démarrage.
+/// Open request, restored at the next start.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OpenedRequest {
-    /// Chemin du fichier de sa collection.
+    /// Path of its collection's file.
     pub collection: String,
     pub request: String,
-    /// C'est celle qui est affichée.
+    /// This is the shown one.
     pub shown: bool,
 }
 
@@ -43,21 +43,21 @@ pub struct OpenedRequest {
 pub struct Preferences {
     pub tabs: TabLayout,
     pub response: ResponseLayout,
-    /// Environnement affiché en tableau plutôt qu'en JSON.
+    /// Environment shown as a table rather than as JSON.
     pub env_table: bool,
-    /// Contenu lu, pour conserver les champs inconnus de cette version.
+    /// Content read, to keep the fields unknown to this version.
     source: Map<String, Value>,
 }
 
 impl Preferences {
-    /// Un fichier absent donne les valeurs par défaut.
+    /// A missing file gives the default values.
     pub fn load(path: &Path) -> Result<Self> {
         let text = match fs::read_to_string(path) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Self::default()),
-            text => text.with_context(|| format!("lecture de {}", path.display()))?,
+            text => text.with_context(|| format!("reading {}", path.display()))?,
         };
         let source: Map<String, Value> =
-            serde_json::from_str(&text).with_context(|| format!("contenu de {}", path.display()))?;
+            serde_json::from_str(&text).with_context(|| format!("content of {}", path.display()))?;
         let tabs = match source.get("tabs").and_then(Value::as_str) {
             Some("horizontal") => TabLayout::Horizontal,
             _ => TabLayout::Vertical,
@@ -70,12 +70,12 @@ impl Preferences {
         Ok(Self { tabs, response, env_table, source })
     }
 
-    /// Ordre d'affichage de tout l'espace de travail.
+    /// Display order of the whole workspace.
     pub fn sort(&self) -> Sort {
         let find = |saved: &Value| Sort::ALL.iter().find(|(_, id, _)| saved == id).map(|(sort, ..)| *sort);
         match self.source.get("sort") {
             Some(saved) => find(saved),
-            // Fichier d'une version où chaque collection avait son tri : reprend le premier choisi.
+            // File from a version where each collection had its own sort: uses the first one chosen.
             None => self.workspace().iter().find_map(|path| find(&self.collection(path)["sort"])),
         }
         .unwrap_or_default()
@@ -86,7 +86,7 @@ impl Preferences {
         self.source.insert("sort".into(), json!(id));
     }
 
-    /// Date du dernier envoi de chaque requête d'une collection.
+    /// Time each request of a collection was last sent.
     pub fn used(&self, collection: &str) -> HashMap<String, u64> {
         let used = self.collection(collection)["used"].as_object();
         used.into_iter().flatten().filter_map(|(id, at)| Some((id.clone(), at.as_u64()?))).collect()
@@ -100,11 +100,11 @@ impl Preferences {
         used[request] = json!(at);
     }
 
-    /// Fichiers des collections de l'espace de travail, dans l'ordre d'affichage.
+    /// Collection files of the workspace, in display order.
     pub fn workspace(&self) -> Vec<String> {
         match self.source.get("workspace").and_then(Value::as_array) {
             Some(paths) => paths.iter().filter_map(|p| p.as_str().map(str::to_owned)).collect(),
-            // Fichier d'une version à une seule collection : reprend celles qui y ont servi.
+            // File from a single-collection version: uses the ones it was used with.
             None => {
                 let known = self.source.get("collections").and_then(Value::as_object);
                 known.into_iter().flatten().map(|(path, _)| path.clone()).filter(|p| Path::new(p).exists()).collect()
@@ -116,7 +116,7 @@ impl Preferences {
         self.source.insert("workspace".into(), json!(paths));
     }
 
-    /// Requêtes ouvertes, dans l'ordre des onglets.
+    /// Open requests, in tab order.
     pub fn opened(&self) -> Vec<OpenedRequest> {
         let saved = self.source.get("opened").and_then(Value::as_array);
         let text = |v: &Value| v.as_str().map(str::to_owned);
@@ -143,7 +143,7 @@ impl Preferences {
         self.source.insert("opened".into(), json!(opened));
     }
 
-    /// Identifiant du sous-environnement actif d'une collection ; vide pour l'environnement de base.
+    /// Identifier of the active sub-environment of a collection; empty for the base environment.
     pub fn active_env(&self, collection: &str) -> &str {
         self.collection(collection)["environment"].as_str().unwrap_or_default()
     }
@@ -152,7 +152,7 @@ impl Preferences {
         self.collection_mut(collection)["environment"] = json!(id);
     }
 
-    /// La collection est repliée dans l'arbre.
+    /// The collection is collapsed in the tree.
     pub fn collapsed(&self, collection: &str) -> bool {
         self.collection(collection)["collapsed"] == true
     }
@@ -161,7 +161,7 @@ impl Preferences {
         self.collection_mut(collection)["collapsed"] = json!(collapsed);
     }
 
-    /// Oublie les réglages d'une collection supprimée.
+    /// Forgets the settings of a deleted collection.
     pub fn forget(&mut self, collection: &str) {
         if let Some(all) = self.source.get_mut("collections").and_then(Value::as_object_mut) {
             all.shift_remove(collection);
@@ -196,7 +196,7 @@ impl Preferences {
         self.source.insert("response".into(), json!(response));
         self.source.insert("environment".into(), json!(if self.env_table { "table" } else { "json" }));
         if let Some(folder) = path.parent() {
-            fs::create_dir_all(folder).with_context(|| format!("création de {}", folder.display()))?;
+            fs::create_dir_all(folder).with_context(|| format!("creating {}", folder.display()))?;
         }
         replace_file(path, &(serde_json::to_string_pretty(&self.source)? + "\n"))
     }
@@ -206,7 +206,7 @@ pub fn default_path() -> Option<PathBuf> {
     Some(folder()?.join("preferences.json"))
 }
 
-/// Données de l'application : `%APPDATA%\sendwright` sous Windows, `~/.config/sendwright` ailleurs.
+/// Application data: `%APPDATA%\sendwright` on Windows, `~/.config/sendwright` elsewhere.
 pub fn folder() -> Option<PathBuf> {
     let folder = |name| env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     let base = if cfg!(windows) {
@@ -217,7 +217,7 @@ pub fn folder() -> Option<PathBuf> {
     Some(folder_in(&base?))
 }
 
-/// Le dossier de l'ancien nom reste utilisé s'il existe : les préférences et l'historique dépendent du chemin des collections.
+/// The folder of the former name stays in use if it exists: preferences and history depend on the collection paths.
 pub fn folder_in(base: &Path) -> PathBuf {
     let (current, former) = (base.join("sendwright"), base.join("insomnia-lite"));
     if !current.exists() && former.is_dir() { former } else { current }

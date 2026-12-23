@@ -1,5 +1,5 @@
-//! Historique des envois : un dossier par requête et un fichier par envoi.
-//! La première ligne du fichier est un résumé JSON, la suite est le corps de la réponse.
+//! Send history: one folder per request and one file per run.
+//! The first line of the file is a JSON summary, the rest is the response body.
 use crate::{
     http::Response,
     pipeline::{Outcome, Test},
@@ -14,34 +14,34 @@ use std::{
     time::Duration,
 };
 
-/// Envois conservés pour chaque requête.
+/// Runs kept for each request.
 pub const KEPT: usize = 20;
-/// Au-delà, seul le début du corps est conservé.
+/// Beyond this, only the start of the body is kept.
 const MAX_BODY: usize = 5 * 1024 * 1024;
 
-/// Résumé d'un envoi.
+/// Summary of a run.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
-    /// Date de l'envoi en millisecondes ; identifie l'envoi.
+    /// When it was sent, in milliseconds; identifies the run.
     pub at: u64,
     pub method: String,
     pub url: String,
     pub env: String,
-    /// `None` si l'envoi a échoué avant la réponse.
+    /// `None` if it failed before the response.
     pub status: Option<u16>,
     pub elapsed: Duration,
-    /// Taille du corps reçu, même s'il n'est conservé qu'en partie.
+    /// Size of the received body, even if only part of it is kept.
     pub size: usize,
     pub error: Option<String>,
 }
 
-/// Historique d'une requête.
+/// History of a request.
 #[derive(Clone)]
 pub struct History {
     folder: PathBuf,
 }
 
-/// FNV-1a : contrairement au hachage de Rust, le résultat ne change pas d'une version à l'autre.
+/// FNV-1a: unlike Rust's hashing, the result does not change between versions.
 fn hash(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }
@@ -55,12 +55,12 @@ fn text(v: &Value) -> String {
 }
 
 impl History {
-    /// `collection` : chemin de son fichier. Deux copies d'une collection ont des requêtes de même identifiant.
+    /// `collection`: path of its file. Two copies of a collection have requests with the same identifiers.
     pub fn new(root: &Path, collection: &str, request: &str) -> Self {
         Self { folder: root.join(format!("{:016x}", hash(collection))).join(format!("{:016x}", hash(request))) }
     }
 
-    /// Efface l'historique de toutes les requêtes d'une collection.
+    /// Clears the history of every request of a collection.
     pub fn clear_collection(root: &Path, collection: &str) -> Result<()> {
         remove_folder(&root.join(format!("{:016x}", hash(collection))))
     }
@@ -69,7 +69,7 @@ impl History {
         self.folder.join(format!("{at}.run"))
     }
 
-    /// Dates des envois conservés, du plus récent au plus ancien.
+    /// Times of the kept runs, newest first.
     fn dates(&self) -> Vec<u64> {
         let files = fs::read_dir(&self.folder).into_iter().flatten().flatten();
         let mut dates: Vec<u64> =
@@ -79,18 +79,18 @@ impl History {
     }
 
     fn open(&self, at: u64) -> Result<(Value, BufReader<File>)> {
-        let mut reader = BufReader::new(File::open(self.file(at)).context("lecture de l'historique")?);
+        let mut reader = BufReader::new(File::open(self.file(at)).context("reading the history")?);
         let mut line = String::new();
         reader.read_line(&mut line)?;
-        Ok((serde_json::from_str(&line).context("historique illisible")?, reader))
+        Ok((serde_json::from_str(&line).context("unreadable history")?, reader))
     }
 
-    /// Résumés, du plus récent au plus ancien. Un fichier illisible est ignoré.
+    /// Summaries, newest first. An unreadable file is skipped.
     pub fn entries(&self) -> Vec<Entry> {
         self.dates().into_iter().filter_map(|at| Some(entry(at, &self.open(at).ok()?.0))).collect()
     }
 
-    /// Conserve un envoi et oublie les plus anciens. Renvoie sa date, décalée si elle était déjà prise.
+    /// Keeps a run and forgets the oldest ones. Returns its time, shifted if already taken.
     pub fn record(&self, at: u64, method: &str, env: &str, outcome: &Outcome) -> Result<u64> {
         let response = outcome.response.as_ref();
         let body = response.map_or(&[][..], |r| &r.body);
@@ -103,11 +103,11 @@ impl History {
                 "status": r.status, "reason": r.reason, "headers": r.headers, "elapsed": r.elapsed.as_millis() as u64,
             })),
         });
-        fs::create_dir_all(&self.folder).with_context(|| format!("création de {}", self.folder.display()))?;
-        // Toujours après les précédents, même si l'horloge a reculé : sinon il serait oublié à leur place.
+        fs::create_dir_all(&self.folder).with_context(|| format!("creating {}", self.folder.display()))?;
+        // Always after the previous ones, even if the clock went back: otherwise it would be forgotten in their place.
         let at = self.dates().first().map_or(at, |last| at.max(last + 1));
-        let mut file = File::create_new(self.file(at)).context("écriture de l'historique")?;
-        // `to_string` échappe les sauts de ligne : le résumé tient sur une ligne.
+        let mut file = File::create_new(self.file(at)).context("writing the history")?;
+        // `to_string` escapes line breaks: the summary fits on one line.
         file.write_all(format!("{summary}\n").as_bytes())?;
         file.write_all(&body[..body.len().min(MAX_BODY)])?;
         for old in self.dates().into_iter().skip(KEPT) {
@@ -116,7 +116,7 @@ impl History {
         Ok(at)
     }
 
-    /// Relit un envoi avec sa réponse.
+    /// Reads a run back with its response.
     pub fn read(&self, at: u64) -> Result<(Entry, Outcome)> {
         let (v, mut reader) = self.open(at)?;
         let entry = entry(at, &v);
@@ -168,7 +168,7 @@ fn entry(at: u64, v: &Value) -> Entry {
 
 fn remove_folder(folder: &Path) -> Result<()> {
     match fs::remove_dir_all(folder) {
-        Err(e) if e.kind() != ErrorKind::NotFound => Err(e).context("effacement de l'historique"),
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e).context("clearing the history"),
         _ => Ok(()),
     }
 }

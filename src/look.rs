@@ -1,4 +1,4 @@
-//! Éléments visuels repris d'Insomnia : couleurs des méthodes, pastilles de variables, indicateurs d'onglets.
+//! Visual elements modeled on Insomnia: method colors, variable chips, tab indicators.
 use gpui_kit::base::{ResizeHandleRenderer, ResizeHandleState};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, h_flex,
@@ -12,10 +12,10 @@ use gpui_kit::*;
 use sendwright::vars::{Scope, tags};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-/// Variables de la requête affichée, partagées avec les info-bulles.
+/// Variables of the shown request, shared with the tooltips.
 pub type SharedScope = Rc<RefCell<Scope>>;
 
-/// Texte et fond d'une variable, en rouge si elle est introuvable.
+/// Text and background of a variable, red if it is not found.
 pub fn variable_colors(known: bool, cx: &App) -> (Hsla, Hsla) {
     let (text, background) = match (known, cx.theme().is_dark()) {
         (true, true) => (0x1b1640, 0xffc94d),
@@ -26,7 +26,7 @@ pub fn variable_colors(known: bool, cx: &App) -> (Hsla, Hsla) {
     (rgb(text).into(), rgb(background).into())
 }
 
-/// Fond de la pastille d'une méthode, lisible sous un texte blanc dans les deux modes.
+/// Background of a method badge, readable under white text in both modes.
 fn method_fill(method: &str) -> u32 {
     match method {
         "GET" => 0x5b3fd6,
@@ -39,7 +39,7 @@ fn method_fill(method: &str) -> u32 {
     }
 }
 
-/// Méthode écrite sur le fond d'un panneau : plus claire en mode sombre.
+/// Method written on a panel background: lighter in dark mode.
 fn method_text(method: &str, cx: &App) -> Hsla {
     rgb(match method {
         _ if !cx.theme().is_dark() => method_fill(method),
@@ -54,7 +54,7 @@ fn method_text(method: &str, cx: &App) -> Hsla {
     .into()
 }
 
-/// Nom court d'au plus quatre lettres, pour aligner les listes.
+/// Short name of at most four letters, to align lists.
 pub fn short_method(method: &str) -> String {
     match method {
         "DELETE" => "DEL".into(),
@@ -64,7 +64,7 @@ pub fn short_method(method: &str) -> String {
     }
 }
 
-/// Pastille pleine de largeur fixe.
+/// Solid badge of fixed width.
 pub fn method_tag(method: &str) -> Div {
     h_flex()
         .flex_none()
@@ -79,7 +79,7 @@ pub fn method_tag(method: &str) -> Div {
         .child(short_method(method))
 }
 
-/// Teinte d'une collection selon son rang, volontairement plus sourde que celles des méthodes.
+/// Tint of a collection by rank, deliberately more muted than the method colors.
 pub fn collection_color(rank: usize, cx: &App) -> Hsla {
     const LIGHT: [u32; 6] = [0x4f8a83, 0xa8688a, 0x5f7fa6, 0x8a8650, 0x8c6f5a, 0x7d7896];
     const DARK: [u32; 6] = [0x7fc0b8, 0xd79bbb, 0x93b3db, 0xc2bd7e, 0xc4a48c, 0xaeaacb];
@@ -87,17 +87,17 @@ pub fn collection_color(rank: usize, cx: &App) -> Hsla {
     rgb(colors[rank % colors.len()]).into()
 }
 
-/// Pastille d'une collection, dans l'arbre et au-dessus de ses onglets.
+/// Dot of a collection, in the tree and above its tabs.
 pub fn collection_dot(color: Hsla) -> Div {
     div().flex_none().size(px(8.)).rounded_full().bg(color)
 }
 
-/// Dossier plein, de la couleur d'accent.
+/// Solid folder, in the accent color.
 pub fn folder_icon(cx: &App) -> Icon {
     Icon::empty().data(include_bytes!("../assets/icon/folder.svg")).size(px(15.)).text_color(cx.theme().primary)
 }
 
-/// Séparateur redimensionnable sans trait : l'espace entre les panneaux suffit, sauf sous la souris.
+/// Resizable separator without a line: the gap between panels is enough, except under the mouse.
 pub fn resize_handle() -> ResizeHandleRenderer {
     Rc::new(|handle, _, cx| {
         let line = div().flex_none().rounded_full();
@@ -107,11 +107,11 @@ pub fn resize_handle() -> ResizeHandleRenderer {
     })
 }
 
-/// Entrée colorée de la liste des méthodes.
+/// Colored entry of the method list.
 #[derive(Clone)]
 pub struct Method(pub SharedString);
 
-/// Lit le thème au moment du dessin, que `SelectItem::display_title` ne reçoit pas.
+/// Reads the theme when drawing, as `SelectItem::display_title` does not receive it.
 #[derive(IntoElement)]
 struct MethodLabel(SharedString);
 
@@ -141,7 +141,7 @@ impl SelectItem for Method {
     }
 }
 
-/// Ce que contient un onglet.
+/// What a tab contains.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Content {
     Empty,
@@ -158,7 +158,7 @@ impl Content {
         if count > 0 { Self::Count(count) } else { Self::Empty }
     }
 
-    /// Point ou nombre à droite du titre ; rien pour un onglet vide.
+    /// Dot or number to the right of the title; nothing for an empty tab.
     pub fn badge(self, cx: &App) -> Option<Div> {
         let color = cx.theme().success;
         match self {
@@ -181,7 +181,7 @@ impl Content {
     }
 }
 
-/// Pastille d'une variable dans l'URL ; sa valeur s'affiche au survol.
+/// Chip of a variable in the URL; its value shows on hover.
 pub fn variable_pill(token: &InlineTokenContext, scope: &SharedScope, cx: &App) -> impl IntoElement + use<> {
     let tag = token.token().text().clone();
     let variable = scope.borrow().resolve(&tag);
@@ -218,9 +218,9 @@ pub fn variable_pill(token: &InlineTokenContext, scope: &SharedScope, cx: &App) 
         })
 }
 
-const UNDEFINED: &str = "Un script peut encore la définir au moment de l'envoi.";
+const UNDEFINED: &str = "A script may still define it when sending.";
 
-/// Valeur d'une variable au survol, dans les éditeurs.
+/// Value of a variable on hover, in the editors.
 pub struct VariableHover(pub SharedScope);
 
 impl HoverProvider for VariableHover {
@@ -234,7 +234,7 @@ impl HoverProvider for VariableHover {
             Ok(value) => (value, variable.origin.unwrap_or_default()),
             Err(error) => (error, variable.origin.unwrap_or_else(|| UNDEFINED.into())),
         };
-        // Bloc de code : la valeur s'affiche telle quelle, même si elle contient du Markdown.
+        // Code block: the value shows as is, even if it contains Markdown.
         let mut fence = "```".to_owned();
         while value.contains(&fence) {
             fence.push('`');

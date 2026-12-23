@@ -1,4 +1,4 @@
-//! Menu de gauche : arborescence, ses modifications et les réglages d'un dossier ou d'une collection.
+//! Left menu: tree, its changes and the settings of a folder or collection.
 use crate::{Config, Key, LiteApp, Target, look, runs, theme};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
@@ -21,10 +21,10 @@ use sendwright::{
 use crate::workspace::Book;
 use std::{cmp::Reverse, time::{SystemTime, UNIX_EPOCH}};
 
-/// Nom en cours de modification.
+/// Name being edited.
 pub struct Rename {
     target: Target,
-    /// Le champ est dans l'onglet de la requête plutôt que dans l'arbre.
+    /// The field is in the request tab rather than in the tree.
     in_tab: bool,
     state: Entity<InputState>,
     _subscription: Subscription,
@@ -41,7 +41,7 @@ impl LiteApp {
         cx.notify();
     }
 
-    /// Collections dans l'ordre d'affichage : le tri s'applique aussi à elles.
+    /// Collections in display order: sorting applies to them too.
     pub fn sorted_books(&self) -> Vec<usize> {
         let mut books = self.shown.clone();
         let name = |i: &usize| self.books[*i].name().to_lowercase();
@@ -54,14 +54,14 @@ impl LiteApp {
         books
     }
 
-    /// Garde la requête affichée visible quand l'arbre change d'ordre.
+    /// Keeps the shown request visible when the tree order changes.
     fn follow_request(&self) {
         if let Some(key) = self.key() {
             self.show_row(Target::Node(key));
         }
     }
 
-    /// Déplie l'arbre jusqu'à la requête affichée et la fait défiler dans la partie visible.
+    /// Expands the tree down to the shown request and scrolls it into view.
     pub fn show_in_tree(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.key().filter(|key| !self.is_draft(*key)) else { return };
         let Key { book, node } = key;
@@ -75,7 +75,7 @@ impl LiteApp {
         cx.notify();
     }
 
-    /// Retient la date d'envoi, pour le tri des requêtes utilisées récemment.
+    /// Records the time of sending, to sort recently used requests.
     pub fn mark_used(&mut self, node: usize, cx: &mut Context<Self>) {
         let book = &self.books[self.current];
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
@@ -150,9 +150,9 @@ impl LiteApp {
     }
 
     fn add_request(&mut self, parent: Target, window: &mut Window, cx: &mut Context<Self>) {
-        // La saisie en cours doit pouvoir être quittée pour afficher la nouvelle requête.
+        // It must be possible to leave the current input to show the new request.
         if self.commit(cx)
-            && let Some(key) = self.add(Node::new_request("Nouvelle requête"), parent, cx)
+            && let Some(key) = self.add(Node::new_request("New request"), parent, cx)
         {
             self.select(key, window, cx);
             self.start_rename(Target::Node(key), window, cx);
@@ -160,7 +160,7 @@ impl LiteApp {
     }
 
     fn add_folder(&mut self, parent: Target, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(key) = self.add(Node::new_folder("Nouveau dossier"), parent, cx) {
+        if let Some(key) = self.add(Node::new_folder("New folder"), parent, cx) {
             self.expanded.insert(key);
             self.start_rename(Target::Node(key), window, cx);
         }
@@ -193,21 +193,21 @@ impl LiteApp {
         }
     }
 
-    /// Modifie un nom directement dans l'arbre.
+    /// Edits a name directly in the tree.
     pub fn start_rename(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         self.rebuild_rows();
         self.show_row(target);
         self.edit_name(target, false, window, cx);
     }
 
-    /// Modifie le nom d'une requête directement dans son onglet.
+    /// Edits the name of a request directly in its tab.
     pub fn rename_tab(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
         self.edit_name(Target::Node(key), true, window, cx);
     }
 
     fn edit_name(&mut self, target: Target, in_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
-        // Le menu rend d'abord le focus à l'élément précédent.
+        // The menu first gives the focus back to the previous element.
         cx.on_next_frame(window, move |this, window, cx| {
             let name = match target {
                 Target::Workspace => return,
@@ -230,7 +230,7 @@ impl LiteApp {
         });
     }
 
-    /// Un nom vide laisse l'ancien.
+    /// An empty name keeps the old one.
     fn finish_rename(&mut self, keep: bool, cx: &mut Context<Self>) {
         let Some(rename) = self.rename.take() else { return };
         let name = rename.state.read(cx).value().trim().to_owned();
@@ -248,12 +248,12 @@ impl LiteApp {
         cx.notify();
     }
 
-    /// Abandonne le renommage en cours dans l'onglet d'une requête qui se ferme.
+    /// Drops the renaming in progress in the tab of a request that is closing.
     pub fn drop_rename(&mut self, key: Key) {
         self.rename.take_if(|r| r.in_tab && r.target == Target::Node(key));
     }
 
-    /// Champ du nom en cours de modification, à la place de celui de l'arbre ou de l'onglet.
+    /// Field for the name being edited, in place of the one in the tree or tab.
     pub fn name_input(&self, target: Target, in_tab: bool, cx: &mut Context<Self>) -> Option<Div> {
         let rename = self.rename.as_ref().filter(|r| r.target == target && r.in_tab == in_tab)?;
         let input = div().flex_1().min_w_0().child(Input::new(&rename.state).xsmall());
@@ -275,17 +275,17 @@ impl LiteApp {
         }
         let requests = self.count(book, &[index]);
         let detail = match (self.is_folder(key), requests) {
-            (false, _) => "La requête et son historique seront supprimés.".to_owned(),
-            (true, 0) => "Le dossier sera supprimé.".to_owned(),
-            (true, n) => format!("Le dossier, son contenu ({n} requête(s)) et leur historique seront supprimés."),
+            (false, _) => "The request and its history will be deleted.".to_owned(),
+            (true, 0) => "The folder will be deleted.".to_owned(),
+            (true, n) => format!("The folder, its content ({n} request(s)) and their history will be deleted."),
         };
         let node = self.node(key);
-        let question = format!("Supprimer « {} » ?", node.name);
-        // Un dossier plein peut disparaître sans son contenu.
+        let question = format!("Delete “{}”?", node.name);
+        // A non-empty folder can go away without its content.
         let full = !node.children.is_empty();
-        let answers = if full { &["Tout supprimer", "Garder le contenu", "Annuler"][..] } else { &["Supprimer", "Annuler"] };
+        let answers = if full { &["Delete everything", "Keep the content", "Cancel"][..] } else { &["Delete", "Cancel"] };
         let detail = match full {
-            true => format!("{detail}\n\n« Garder le contenu » le déplace au niveau du dossier, qui est seul supprimé.{}", lost_settings(node)),
+            true => format!("{detail}\n\n“Keep the content” moves it up to the folder's level; only the folder is deleted.{}", lost_settings(node)),
             false => detail,
         };
         self.ask(&question, &detail, answers, window, cx, move |this, answer, window, cx| {
@@ -299,7 +299,7 @@ impl LiteApp {
                     this.close_config(window, cx);
                 }
                 this.rebuild_rows();
-                // Les variables du dossier ne sont plus visibles depuis la requête affichée.
+                // The folder's variables are no longer visible from the shown request.
                 this.refresh_scope(cx);
                 cx.notify();
                 return;
@@ -335,13 +335,13 @@ impl LiteApp {
         self.show_config(Config::Auth(target), window, cx);
     }
 
-    /// Une requête de ce nœud est en cours d'envoi : son historique serait recréé après la suppression.
+    /// A request of this node is being sent: its history would be created again after the deletion.
     fn is_sending_in(&self, key: Key) -> bool {
         let nodes = self.books[key.book].collection.subtree(key.node);
         nodes.into_iter().any(|node| self.sending.contains(&Key { node, ..key }))
     }
 
-    /// Nombre de requêtes parmi ces nœuds et leur contenu.
+    /// Number of requests among these nodes and their content.
     fn count(&self, book: usize, nodes: &[usize]) -> usize {
         let all = nodes.iter().flat_map(|node| self.books[book].collection.subtree(*node));
         all.filter(|node| !self.is_folder(Key { book, node: *node })).count()
@@ -351,7 +351,7 @@ impl LiteApp {
         self.pick_files(window, cx);
     }
 
-    /// Actions proposées sur une ligne de l'arbre.
+    /// Actions offered on a tree row.
     fn row_menu(
         &self,
         target: Target,
@@ -376,30 +376,30 @@ impl LiteApp {
                     .on_click(move |_, window, cx| view.update(cx, |this, cx| action(this, target, window, cx)))
             };
             if target == Target::Workspace {
-                menu = menu.item(item("Nouvelle collection", Self::new_collection)).item(item("Ouvrir un fichier…", Self::open_menu));
-                return sort_items(menu.separator().label("Trier par"), sort, &view);
+                menu = menu.item(item("New collection", Self::new_collection)).item(item("Open a file…", Self::open_menu));
+                return sort_items(menu.separator().label("Sort by"), sort, &view);
             }
             if root == Some(false) {
-                return menu.item(item("Réessayer", Self::reload)).item(item("Retirer de la liste…", Self::remove_book));
+                return menu.item(item("Try again", Self::reload)).item(item("Remove from the list…", Self::remove_book));
             }
             if container {
                 menu = menu
-                    .item(item("Nouvelle requête", Self::add_request))
-                    .item(item("Nouveau dossier", Self::add_folder))
+                    .item(item("New request", Self::add_request))
+                    .item(item("New folder", Self::add_folder))
                     .separator()
-                    .item(item("Authentification…", Self::configure));
+                    .item(item("Authentication…", Self::configure));
             }
             if request {
-                menu = menu.item(item("Dupliquer", Self::duplicate));
+                menu = menu.item(item("Duplicate", Self::duplicate));
             }
             if root.is_some() {
                 menu = menu
-                    .item(item("Environnements…", Self::manage_envs))
-                    .item(item("Renommer", Self::start_rename))
-                    .item(item("Afficher le fichier", Self::reveal));
-                return menu.separator().item(item("Retirer…", Self::remove_book).danger());
+                    .item(item("Environments…", Self::manage_envs))
+                    .item(item("Rename", Self::start_rename))
+                    .item(item("Show the file", Self::reveal));
+                return menu.separator().item(item("Remove…", Self::remove_book).danger());
             }
-            menu.item(item("Renommer", Self::start_rename)).separator().item(item("Supprimer…", Self::delete).danger())
+            menu.item(item("Rename", Self::start_rename)).separator().item(item("Delete…", Self::delete).danger())
         }
     }
 
@@ -419,7 +419,7 @@ impl LiteApp {
                     .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).truncate().child("Sendwright"))
                     .child(self.preferences(cx)),
             )
-            // `Select` remplit la place disponible : sa hauteur est fixée pour laisser l'arbre s'afficher.
+            // `Select` fills the available space: its height is fixed so that the tree can show.
             .child(
                 h_flex()
                     .flex_none()
@@ -427,11 +427,11 @@ impl LiteApp {
                     .h(px(28.))
                     .gap_1()
                     .child(div().flex_1().min_w_0().h_full().child(
-                        Select::new(&self.env_select).small().disabled(none).placeholder("Environnement"),
+                        Select::new(&self.env_select).small().disabled(none).placeholder("Environment"),
                     ))
                     .child(
                         Button::new("environments").ghost().small().icon(IconName::Settings2).disabled(none)
-                            .tooltip("Gérer les environnements")
+                            .tooltip("Manage environments")
                             .on_click(cx.listener(|this, _, window, cx| this.show_config(Config::Environments, window, cx))),
                     ),
             )
@@ -470,11 +470,11 @@ impl LiteApp {
                     .flex_none()
                     .gap_2()
                     .child(
-                        Button::new("new-collection").small().flex_auto().label("Nouvelle collection")
+                        Button::new("new-collection").small().flex_auto().label("New collection")
                             .on_click(cx.listener(|this, _, window, cx| this.new_collection(Target::Workspace, window, cx))),
                     )
                     .child(
-                        Button::new("open").small().flex_auto().label("Ouvrir…")
+                        Button::new("open").small().flex_auto().label("Open…")
                             .on_click(cx.listener(|this, _, window, cx| this.pick_files(window, cx))),
                     ),
             )
@@ -491,7 +491,7 @@ impl LiteApp {
         };
         let chevron = |open: bool| if open { IconName::ChevronDown } else { IconName::ChevronRight };
         let mut failure = None;
-        // Une collection ou un dossier affiche son nombre de requêtes.
+        // A collection or folder shows its number of requests.
         let (tag, name, count) = match target {
             Target::Workspace => (icons(&[IconName::Inbox]), "Personal Workspace".to_owned(), None),
             Target::Root(index) => {
@@ -515,7 +515,7 @@ impl LiteApp {
                 (tag, node.name.clone(), self.is_folder(key).then(|| self.count(key.book, &[key.node])))
             }
         };
-        // Un dossier se distingue par son bandeau et son nom en gras.
+        // A folder stands out by its band and its bold name.
         let folder = matches!(target, Target::Node(key) if self.is_folder(key));
         let bold = folder || !matches!(target, Target::Node(_));
         let current = match self.config {
@@ -552,7 +552,7 @@ impl LiteApp {
             .child(div().flex_1().min_w_0().truncate().when(bold, |el| el.font_weight(FontWeight::BOLD))
                 .when(failure.is_some(), |el| el.text_color(theme.danger)).child(name))
             .child(
-                // Le bouton du menu prend la place du nombre de requêtes sous la souris.
+                // The menu button takes the place of the request count under the mouse.
                 h_flex()
                     .relative()
                     .flex_none()
@@ -572,7 +572,7 @@ impl LiteApp {
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| match target {
                 Target::Node(key) if event.click_count() == 2 && !this.is_folder(key) => this.start_rename(target, window, cx),
-                // Le premier clic a déjà fait le nécessaire.
+                // The first click has already done what is needed.
                 Target::Node(key) if event.click_count() > 2 && !this.is_folder(key) => {}
                 _ => this.click_row(target, window, cx),
             }))
@@ -581,11 +581,11 @@ impl LiteApp {
         spaced(line)
     }
 
-    /// Réglages d'un dossier ou d'une collection.
+    /// Settings of a folder or collection.
     pub fn config_pane(&self, target: Target, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (title, scope) = match target {
-            Target::Node(key) => (format!("Dossier « {} »", self.node(key).name), "du dossier"),
-            _ => (format!("Collection « {} »", self.books[self.current].name()), "de la collection"),
+            Target::Node(key) => (format!("Folder “{}”", self.node(key).name), "Folder"),
+            _ => (format!("Collection “{}”", self.books[self.current].name()), "Collection"),
         };
         let muted = cx.theme().muted_foreground;
         let pane = theme::panel(cx)
@@ -600,34 +600,34 @@ impl LiteApp {
                     .justify_between()
                     .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
                     .child(
-                        Button::new("close-config").ghost().small().icon(IconName::Close).tooltip("Revenir à la requête")
+                        Button::new("close-config").ghost().small().icon(IconName::Close).tooltip("Back to the request")
                             .on_click(cx.listener(|this, _, window, cx| this.close_config(window, cx))),
                     ),
             )
             .child(div().text_sm().text_color(muted).child(format!(
-                "Authentification {scope}, utilisée par les requêtes qui n'ont pas la leur :"
+                "{scope} authentication, used by requests that do not have their own:"
             )))
             .child(self.auth_editor(target, cx));
         div().size_full().p(theme::GAP).child(pane)
     }
 }
 
-/// Ligne de l'arbre détachée de ses voisines et de l'ascenseur ; toutes ont la même hauteur pour `uniform_list`.
+/// Tree row set apart from its neighbors and the scrollbar; all have the same height for `uniform_list`.
 fn spaced(line: impl IntoElement) -> AnyElement {
     div().w_full().h(px(30.)).py(px(1.)).pr(px(12.)).child(line).into_any_element()
 }
 
-/// Avertit des réglages du dossier dont son contenu ne profitera plus.
+/// Warns about the folder settings that its content will no longer get.
 fn lost_settings(folder: &Node) -> String {
     let has_vars = matches!(&folder.kind, Kind::Folder { vars } if !vars.is_empty());
     let settings = [
-        (is_active(&folder.auth), "authentification"),
+        (is_active(&folder.auth), "authentication"),
         (has_vars, "variables"),
-        (!folder.headers.is_empty(), "en-têtes"),
+        (!folder.headers.is_empty(), "headers"),
         (!folder.scripts.pre.trim().is_empty() || !folder.scripts.after.trim().is_empty(), "scripts"),
     ];
     let lost: Vec<&str> = settings.into_iter().filter(|(set, _)| *set).map(|(_, name)| name).collect();
-    if lost.is_empty() { String::new() } else { format!(" Ses réglages seront perdus : {}.", lost.join(", ")) }
+    if lost.is_empty() { String::new() } else { format!(" Its settings will be lost: {}.", lost.join(", ")) }
 }
 
 fn sort_items(mut menu: PopupMenu, current: Sort, view: &Entity<LiteApp>) -> PopupMenu {

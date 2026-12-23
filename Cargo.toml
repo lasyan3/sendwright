@@ -21,7 +21,7 @@ base64 = "0.22"
 percent-encoding = "2"
 getrandom = "0.3"
 jiff = "1"
-# Même version que gpui-kit, dont les info-bulles d'éditeur utilisent les types.
+# Same version as gpui-kit, whose editor tooltips use the types.
 lsp-types = "0.97"
 
 [build-dependencies]

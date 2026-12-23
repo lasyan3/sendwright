@@ -1,4 +1,4 @@
-//! Envoi d'une requête et historique de ses exécutions.
+//! Sending a request and the history of its runs.
 use crate::{Key, LiteApp, Sent, look, pretty, size, theme, workspace::history_root};
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
@@ -14,31 +14,31 @@ use sendwright::{
 };
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Rang de l'historique dans les onglets de la réponse.
+/// Position of the history among the response tabs.
 pub const TAB: usize = 3;
 
-/// Date locale d'un envoi.
+/// Local date of a run.
 pub fn date(at: u64) -> String {
     let date = jiff::Timestamp::from_millisecond(at as i64).map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::system()));
-    date.map(|d| d.strftime("%d/%m/%Y %H:%M:%S").to_string()).unwrap_or_default()
+    date.map(|d| d.strftime("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_default()
 }
 
-/// Refus d'une action qui retirerait ce dont un envoi en cours a besoin.
-pub const BUSY: &str = "Un envoi est en cours : réessaie une fois la réponse reçue.";
+/// Refusal of an action that would remove what a request being sent needs.
+pub const BUSY: &str = "A request is being sent: try again once the response has arrived.";
 
 impl LiteApp {
-    /// Un envoi de cette collection est en cours. Il désigne ses environnements par leur rang.
+    /// A request of this collection is being sent. It refers to its environments by index.
     pub fn is_busy(&self, book: usize) -> bool {
         self.sending.iter().any(|key| key.book == book)
     }
 
-    /// La requête affichée est en cours d'envoi.
+    /// The shown request is being sent.
     pub fn is_sending(&self) -> bool {
         self.key().is_some_and(|key| self.sending.contains(&key))
     }
 
     pub fn history(&self, key: Key) -> Option<History> {
-        // L'historique d'un brouillon resterait sur le disque sans requête à laquelle le rattacher.
+        // The history of a draft would stay on disk with no request to attach it to.
         if self.is_draft(key) {
             return None;
         }
@@ -46,7 +46,7 @@ impl LiteApp {
         Some(History::new(&history_root()?, &book.path, &book.collection.nodes[key.node].id))
     }
 
-    /// Lit l'historique de la requête qui vient d'être affichée, et sa dernière réponse si elle n'est plus en mémoire.
+    /// Reads the history of the request just shown, and its last response if it is no longer in memory.
     pub fn load_runs(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
         self.reading = Task::ready(());
         self.runs = self.history(key).map(|h| h.entries()).unwrap_or_default();
@@ -57,7 +57,7 @@ impl LiteApp {
         }
     }
 
-    /// Affiche un envoi de l'historique de la requête.
+    /// Shows a run from the history of the request.
     fn show_run(&mut self, at: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some((key, history)) = self.key().and_then(|key| Some((key, self.history(key)?))) else { return };
         let work = cx.background_spawn(async move {
@@ -65,7 +65,7 @@ impl LiteApp {
             let shown = outcome.response.as_ref().map(|r| pretty(&r.body)).unwrap_or_default();
             anyhow::Ok(Sent { at, outcome, shown: shown.into(), size: entry.size })
         });
-        // Un autre choix ou un envoi abandonne cette lecture.
+        // Another choice or a new run drops this read.
         self.reading = cx.spawn_in(window, async move |this, cx| {
             let sent = work.await;
             this.update_in(cx, |this, window, cx| {
@@ -87,8 +87,8 @@ impl LiteApp {
 
     fn clear_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((key, history)) = self.key().and_then(|key| Some((key, self.history(key)?))) else { return };
-        let detail = "Les réponses conservées pour cette requête seront supprimées.";
-        self.ask("Effacer l'historique ?", detail, &["Effacer", "Annuler"], window, cx, move |this, answer, _, cx| {
+        let detail = "The responses kept for this request will be deleted.";
+        self.ask("Clear the history?", detail, &["Clear", "Cancel"], window, cx, move |this, answer, _, cx| {
             if answer == 0 && !this.sending.contains(&key) {
                 if let Err(e) = history.clear() {
                     this.message = Some(format!("{e:#}").into());
@@ -129,7 +129,7 @@ impl LiteApp {
             let (mut outcome, shown, recorded, before) = work.await;
             this.update_in(cx, |this, window, cx| {
                 this.sending.remove(&key);
-                // Une saisie invalide dans la même collection serait perdue en rechargeant l'éditeur.
+                // An invalid input in the same collection would be lost when reloading the editor.
                 if this.sync(cx).is_err() && this.current == key.book {
                     outcome.envs.clear();
                 }
@@ -142,14 +142,14 @@ impl LiteApp {
                     this.refresh_scope(cx);
                 }
                 let at = recorded.unwrap_or_else(|e| {
-                    this.message = Some(format!("Envoi absent de l'historique : {e:#}").into());
+                    this.message = Some(format!("Run missing from the history: {e:#}").into());
                     at
                 });
                 let size = outcome.response.as_ref().map_or(0, |r| r.body.len());
                 let failed = outcome.response.is_none();
                 let sent = Sent { at, outcome, shown, size };
                 if this.key() == Some(key) {
-                    // La réponse remplace un ancien envoi encore en cours de lecture.
+                    // The response replaces an older run still being read.
                     this.reading = Task::ready(());
                     this.response_tab = if failed { 2 } else { 0 };
                     this.show_sent(key, sent, window, cx);
@@ -176,7 +176,7 @@ impl LiteApp {
                 let (status, color) = match run.status {
                     Some(status) if status < 400 => (status.to_string(), theme.success),
                     Some(status) => (status.to_string(), theme.danger),
-                    None => ("Échec".into(), theme.danger),
+                    None => ("Failed".into(), theme.danger),
                 };
                 let detail = if run.url.is_empty() { run.error.clone().unwrap_or_default() } else { run.url.clone() };
                 h_flex()
@@ -210,10 +210,10 @@ impl LiteApp {
         let empty = rows.is_empty();
         let note = match empty {
             true if self.key().is_some_and(|key| self.is_draft(key)) => {
-                "L'historique commence une fois la requête enregistrée.".to_owned()
+                "The history starts once the request is saved.".to_owned()
             }
-            true => "Aucun envoi pour l'instant.".to_owned(),
-            false => format!("Clique sur un envoi pour revoir sa réponse. Les {} derniers sont conservés.", history::KEPT),
+            true => "Nothing sent yet.".to_owned(),
+            false => format!("Click a run to see its response again. The last {} are kept.", history::KEPT),
         };
         v_flex()
             .flex_1()
@@ -223,7 +223,7 @@ impl LiteApp {
             .child(
                 h_flex().flex_none().justify_between().gap_2().child(div().min_w_0().truncate().text_color(muted).child(note)).when(!empty, |el| {
                     el.child(
-                        Button::new("clear-runs").ghost().small().label("Effacer l'historique…")
+                        Button::new("clear-runs").ghost().small().label("Clear history…")
                             .on_click(cx.listener(|this, _, window, cx| this.clear_runs(window, cx))),
                     )
                 }),
