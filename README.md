@@ -28,7 +28,7 @@ In Insomnia, export the collection in the **Insomnia v5** format (YAML).
   A collection created in the application is a file in `%APPDATA%\sendwright\collections`.
 - **Environments**: the button next to the list adds, renames, copies, deletes and activates the sub-environments of the
   shown collection. Each collection remembers its active environment.
-- **History** (below the response): the last 20 runs of each request, with response, console and tests; click one to show it again.
+- **History** (below the response): the last 20 runs of each request, with their response; click one to show it again.
 - Open requests are tabs, vertical on the right or horizontal on top depending on the preferences; each keeps its last response. Middle-click or `Ctrl+W` to close,
   double-click to rename. They are reopened at startup, except unsaved requests.
 - Tabs are grouped by collection, under its name. A dot of the same tint marks that name
@@ -94,7 +94,7 @@ of a response are kept. Deleting a request, or the file of a collection, clears 
 
 ## Versions
 
-The version is set only in `Cargo.toml` (currently 0.2.0) and follows [semantic versioning](https://semver.org). It shows at the bottom of
+The version is set only in `Cargo.toml` (currently 0.2.0) and follows [semantic versioning](https://semver.org). It shows in the window title, at the bottom of
 the preferences, in the properties of the executable and in the `User-Agent` header.
 
 Every commit on `master` and every pull request to it runs the tests and builds the Windows release on GitHub

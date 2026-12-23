@@ -15,7 +15,7 @@ use sendwright::{
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Position of the history among the response tabs.
-pub const TAB: usize = 3;
+pub const TAB: usize = 2;
 
 /// Local date of a run.
 pub fn date(at: u64) -> String {
@@ -146,12 +146,11 @@ impl LiteApp {
                     at
                 });
                 let size = outcome.response.as_ref().map_or(0, |r| r.body.len());
-                let failed = outcome.response.is_none();
                 let sent = Sent { at, outcome, shown, size };
                 if this.key() == Some(key) {
                     // The response replaces an older run still being read.
                     this.reading = Task::ready(());
-                    this.response_tab = if failed { 2 } else { 0 };
+                    this.response_tab = 0;
                     this.show_sent(key, sent, window, cx);
                     this.runs = this.history(key).map(|h| h.entries()).unwrap_or_default();
                 } else if this.opened.contains(&key) {

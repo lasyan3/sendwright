@@ -1554,36 +1554,9 @@ impl LiteApp {
                 .children(sent.map(|s| runs::date(s.at))),
             _ => div().text_color(theme.muted_foreground).child("No response"),
         };
-        let (passed, total) = outcome.map_or((0, 0), |o| (o.tests.iter().filter(|t| t.status == "passed").count(), o.tests.len()));
-        let lines: Vec<AnyElement> = match (self.response_tab, outcome) {
-            (1, Some(_)) => response.into_iter().flat_map(|r| &r.headers)
-                .map(|(k, v)| div().child(format!("{k}: {v}")).into_any_element())
-                .collect(),
-            (2, Some(o)) => {
-                let tests = o.tests.iter().map(|t| {
-                    let (mark, color) = match t.status.as_str() {
-                        "passed" => ("✓", theme.success),
-                        "failed" => ("✗", theme.danger),
-                        _ => ("–", theme.muted_foreground),
-                    };
-                    let detail = t.error.as_ref().map(|e| format!(" : {e}")).unwrap_or_default();
-                    div().text_color(color).child(format!("{mark} {}{detail}", t.name)).into_any_element()
-                });
-                let logs = o.logs.iter().map(|l| {
-                    let color = match l.level.as_str() {
-                        "error" => theme.danger,
-                        "warn" => theme.warning,
-                        _ => theme.foreground,
-                    };
-                    div().text_color(color).child(format!("[{}] {}", l.level, l.text)).into_any_element()
-                });
-                let url = (!o.url.is_empty()).then(|| {
-                    div().text_color(theme.muted_foreground).child(format!("→ {}", o.url)).into_any_element()
-                });
-                url.into_iter().chain(tests).chain(logs).collect()
-            }
-            _ => vec![],
-        };
+        let headers: Vec<AnyElement> = response.into_iter().flat_map(|r| &r.headers)
+            .map(|(k, v)| div().child(format!("{k}: {v}")).into_any_element())
+            .collect();
         div().size_full().p(theme::GAP).child(theme::panel(cx).flex().flex_col().size_full()
             .child(
                 TabBar::new("response-tabs").underline().flex_none().px_3().selected_index(self.response_tab)
@@ -1592,8 +1565,6 @@ impl LiteApp {
                         Tab::new().label("Headers")
                             .when_some(Content::count(response.map_or(0, |r| r.headers.len())).badge(cx), |tab, badge| tab.suffix(badge)),
                     )
-                    .child(Tab::new().label(if total > 0 { format!("Console and tests ({passed}/{total})") } else { "Console and tests".into() })
-                        .when_some(Content::count(outcome.map_or(0, |o| o.logs.len())).badge(cx), |tab, badge| tab.suffix(badge)))
                     .child(Tab::new().label("History").when_some(Content::count(self.runs.len()).badge(cx), |tab, badge| tab.suffix(badge)))
                     .on_click(cx.listener(|this, index: &usize, _, cx| {
                         this.response_tab = *index;
@@ -1610,14 +1581,14 @@ impl LiteApp {
                 div().flex_1().min_h_0().child(Editor::new(&self.response).appearance(false).h_full().readonly(true)).into_any_element()
             } else {
                 v_flex()
-                    .id("response-lines")
+                    .id("response-headers")
                     .flex_1()
                     .min_h_0()
                     .gap_1()
                     .overflow_y_scroll()
                     .text_sm()
                     .font_family(cx.theme().mono_font_family.clone())
-                    .children(lines)
+                    .children(headers)
                     .into_any_element()
             })))
     }
@@ -1709,7 +1680,7 @@ fn main() {
         let bounds = Bounds::centered(None, size_of_window(), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions { title: Some("Sendwright".into()), ..Default::default() }),
+            titlebar: Some(TitlebarOptions { title: Some(concat!("Sendwright v", env!("CARGO_PKG_VERSION")).into()), ..Default::default() }),
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, |window, cx| {
