@@ -113,6 +113,10 @@ the same workflow adds the zipped executable to a GitHub release.
 
 `assets/js/*.js` (except `prelude.js`) are the npm libraries of the same name, bundled with esbuild.
 
+## Code signing policy
+
+Releases are not signed yet. See the [code signing policy](CODE_SIGNING_POLICY.md), which also covers team roles, privacy and uninstalling.
+
 ## License
 
 [Apache-2.0](LICENSE). See [NOTICE](NOTICE) for credits and [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt) for the
