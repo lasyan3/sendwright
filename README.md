@@ -92,13 +92,21 @@ of a response are kept. Deleting a request, or the file of a collection, clears 
 - A header redefined closer to the request replaces the parent's; Insomnia joins some values with a comma.
 - The display of a response is limited to 5 MB.
 
+## Versions
+
+The version is set only in `Cargo.toml` (currently 0.1.0) and follows [semantic versioning](https://semver.org). It shows at the bottom of
+the preferences, in the properties of the executable and in the `User-Agent` header.
+
+Every commit on `master` and every pull request to it runs the tests and builds the Windows release on GitHub
+(`.github/workflows/windows.yml`). The executable and its license files can be downloaded from the run's page, under "Artifacts".
+
 ## Code
 
 `src/model.rs` import · `src/render.rs` variables · `src/script.rs` and `assets/js/prelude.js` scripts ·
 `src/save.rs` saving · `src/history.rs` history · `src/prefs.rs` preferences · `src/tree.rs` tree and sorting · `src/edit.rs` body types, authentication and URL import · `src/http.rs` sending · `src/pipeline.rs` steps of a run · `src/vars.rs` value of the displayed variables ·
 `src/main.rs` interface · `src/workspace.rs` collections and autosave · `src/environments.rs` environments · `src/runs.rs` sending and history · `src/drafts.rs` unsaved requests · `src/sidebar.rs` left menu · `src/table.rs` name / value table · `src/input.rs` fields with variables · `src/look.rs` badges, icons and indicators · `src/theme.rs` and `assets/theme.json` theme and panels · `tests/end_to_end.rs` tests.
 
-`assets/icon/icon.svg` is the original icon; `icon.ico` is made from it (16 to 256 px) and `build.rs` embeds it in the executable.
+`assets/icon/icon.svg` is the original icon; `icon.ico` is made from it (16 to 256 px) and `build.rs` embeds it in the executable, along with the version.
 
 `assets/js/*.js` (except `prelude.js`) are the npm libraries of the same name, bundled with esbuild.
 
