@@ -520,6 +520,8 @@ tree-sitter 0.27.3 | MIT | https://github.com/tree-sitter/tree-sitter
 tree-sitter-javascript 0.23.1 | MIT | https://github.com/tree-sitter/tree-sitter-javascript
 tree-sitter-json 0.24.8 | MIT | https://github.com/tree-sitter/tree-sitter-json
 tree-sitter-language 0.1.9 | MIT | https://github.com/tree-sitter/tree-sitter
+tree-sitter-xml 0.7.0 | MIT | https://github.com/tree-sitter-grammars/tree-sitter-xml
+tree-sitter-yaml 0.7.2 | MIT | https://github.com/tree-sitter-grammars/tree-sitter-yaml
 triomphe 0.1.17 | MIT OR Apache-2.0 | https://github.com/Manishearth/triomphe
 ttf-parser 0.25.1 | MIT OR Apache-2.0 | https://github.com/harfbuzz/ttf-parser
 typenum 1.20.1 | MIT OR Apache-2.0 | https://github.com/paholg/typenum
@@ -705,6 +707,7 @@ svg_fmt 0.4.5 | MIT/Apache-2.0 | Nicolas Silva <nical@fastmail.com>
 taffy 0.16.1 | MIT | Alice Cecile <alice.i.cecile@gmail.com>, Johnathan Kelley <jkelleyrtp@gmail.com>, Nico Burns <nico@nicoburns.com>
 tree-sitter-javascript 0.23.1 | MIT | Max Brunsfeld <maxbrunsfeld@gmail.com>, Amaan Qureshi <amaanq12@gmail.com>
 tree-sitter-json 0.24.8 | MIT | Max Brunsfeld <maxbrunsfeld@gmail.com>, Amaan Qureshi <amaanq12@gmail.com>
+tree-sitter-xml 0.7.0 | MIT | ObserverOfTime <chronobserver@disroot.org>, Amaan Qureshi <amaanq12@gmail.com>
 zed-xim-ctext 0.3.0 | MIT | Riey <creeper844@gmail.com>
 zed-xim-parser 0.3.0 | MIT | Riey <creeper844@gmail.com>
 
@@ -18787,6 +18790,31 @@ to be subject to copyright, resulting in confusion over whether it
 negated the permissions granted in the license. In the spirit of
 permissive licensing, and of not having licensing issues being an
 obstacle to adoption, that text has been removed.
+
+================================================================================
+tree-sitter-yaml 0.7.2 (LICENSE)
+================================================================================
+
+Copyright (c) 2024 tree-sitter-grammars contributors
+Copyright (c) 2019-2021 Ika
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ================================================================================
 triomphe 0.1.17 (LICENSE-APACHE)

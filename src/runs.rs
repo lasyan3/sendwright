@@ -1,5 +1,5 @@
 //! Sending a request and the history of its runs.
-use crate::{Key, LiteApp, Sent, look, pretty, size, theme, workspace::history_root};
+use crate::{Key, LiteApp, PREVIEW_TAB, Sent, look, pretty, size, theme, workspace::history_root};
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -62,7 +62,7 @@ impl LiteApp {
         let Some((key, history)) = self.key().and_then(|key| Some((key, self.history(key)?))) else { return };
         let work = cx.background_spawn(async move {
             let (entry, outcome) = history.read(at)?;
-            let shown = outcome.response.as_ref().map(|r| pretty(&r.body)).unwrap_or_default();
+            let shown = outcome.response.as_ref().map(pretty).unwrap_or_default();
             anyhow::Ok(Sent { at, outcome, shown: shown.into(), size: entry.size })
         });
         // Another choice or a new run drops this read.
@@ -81,8 +81,8 @@ impl LiteApp {
     }
 
     fn show_sent(&mut self, key: Key, sent: Sent, window: &mut Window, cx: &mut Context<Self>) {
-        self.response.update(cx, |s, cx| s.set_value(sent.shown.clone(), window, cx));
         self.sent.insert(key, sent);
+        self.show_body(Some(key), window, cx);
     }
 
     fn clear_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -117,7 +117,7 @@ impl LiteApp {
         let history = self.history(key);
         let work = cx.background_spawn(async move {
             let outcome = pipeline::run(&collection, key.node, env, &client);
-            let shown = outcome.response.as_ref().map(|r| pretty(&r.body)).unwrap_or_default();
+            let shown = outcome.response.as_ref().map(pretty).unwrap_or_default();
             let method = match &collection.nodes[key.node].kind {
                 Kind::Request(r) => r.method.as_str(),
                 _ => "",
@@ -150,7 +150,10 @@ impl LiteApp {
                 if this.key() == Some(key) {
                     // The response replaces an older run still being read.
                     this.reading = Task::ready(());
-                    this.response_tab = 0;
+                    // Someone looking at the preview keeps it for the new response.
+                    if this.response_tab != PREVIEW_TAB {
+                        this.response_tab = 0;
+                    }
                     this.show_sent(key, sent, window, cx);
                     this.runs = this.history(key).map(|h| h.entries()).unwrap_or_default();
                 } else if this.opened.contains(&key) {

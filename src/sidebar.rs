@@ -33,11 +33,11 @@ pub struct Rename {
 /// Height of a tree row, spacing included.
 const ROW: f32 = 30.;
 
-/// Name that follows the mouse while a request is dragged. It stays below the pointer, so as not to hide the new place.
-struct DragLabel {
-    name: SharedString,
+/// Name that follows the mouse while a request or a tab is dragged. It stays below the pointer, so as not to hide the new place.
+pub struct DragLabel {
+    pub name: SharedString,
     /// Position of the pointer in the dragged row.
-    grip: Point<Pixels>,
+    pub grip: Point<Pixels>,
 }
 
 impl Render for DragLabel {

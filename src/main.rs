@@ -16,6 +16,7 @@ use gpui_kit::component::{
     checkbox::Checkbox,
     clipboard::Clipboard,
     h_flex,
+    highlighter::{GrammarConfig, LanguageRegistry},
     input::{
         Editor, EditorState, InputEvent, InputState, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle,
         TextDecoration, TextDecorationCollection,
@@ -27,6 +28,7 @@ use gpui_kit::component::{
     select::{Select, SelectEvent, SelectState},
     spinner::Spinner,
     tab::{Tab, TabBar},
+    text::TextView,
     tooltip::Tooltip,
     v_flex,
 };
@@ -34,8 +36,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sendwright::{
     edit::{self, AUTH_TYPES, BODY_TYPES, BodyType, KEY_PLACES},
+    format::{self, Language},
     history::Entry,
-    http::Client,
+    http::{Client, Response},
     model::{Body, Collection, Kind, Pair, Request},
     pipeline::Outcome,
     prefs::{self, Preferences, ResponseLayout, TabLayout},
@@ -50,7 +53,7 @@ use std::{
     path::PathBuf,
     rc::Rc,
 };
-use sidebar::Rename;
+use sidebar::{DragLabel, Rename};
 use table::{Edited, Table};
 use workspace::Book;
 
@@ -72,6 +75,8 @@ const HEADERS_TAB: usize = 2;
 const SCRIPTS_TAB: usize = 3;
 const ENV_TAB: usize = 5;
 const AUTH_TAB: usize = 7;
+/// Position of the HTML preview among the response tabs, after the history.
+const PREVIEW_TAB: usize = 3;
 /// Editors of the Scripts tab.
 const SCRIPTS: [(usize, &str); 2] = [(SCRIPTS_TAB, "Pre-request"), (4, "After response")];
 /// GraphQL variables editor, shown below the body.
@@ -151,6 +156,10 @@ struct Key {
     book: usize,
     node: usize,
 }
+
+/// Open request being dragged to another place among the tabs.
+#[derive(Clone, Copy)]
+struct DraggedTab(Key);
 
 /// Tree row.
 #[derive(Clone, Copy, PartialEq)]
@@ -261,10 +270,23 @@ fn from_lines(text: &str) -> Vec<Pair> {
         .collect()
 }
 
-fn pretty(bytes: &[u8]) -> String {
+fn language(response: &Response) -> Language {
+    let content_type = response.headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("content-type"));
+    Language::of(content_type.map(|(_, value)| value.as_str()), &response.body)
+}
+
+/// Response body as shown: JSON and XML are indented.
+fn pretty(response: &Response) -> String {
+    let bytes = &response.body[..];
     let text = match serde_json::from_slice::<serde_json::Value>(bytes) {
         Ok(json) => serde_json::to_string_pretty(&json).unwrap_or_default(),
-        Err(_) => String::from_utf8_lossy(bytes).into_owned(),
+        Err(_) => {
+            let text = String::from_utf8_lossy(bytes);
+            let indented = (language(response) == Language::Xml && bytes.len() <= MAX_SHOWN)
+                .then(|| format::format(Language::Xml, &text).ok())
+                .flatten();
+            indented.unwrap_or_else(|| text.into_owned())
+        }
     };
     if text.len() <= MAX_SHOWN {
         return text;
@@ -279,6 +301,37 @@ fn size(bytes: usize) -> String {
         1024..1_048_576 => format!("{:.1} KB", bytes as f64 / 1024.0),
         _ => format!("{:.1} MB", bytes as f64 / 1_048_576.0),
     }
+}
+
+/// Language of the body editor for a body type; `None` for plain text.
+fn body_language(kind: BodyType) -> Option<Language> {
+    match kind {
+        BodyType::Json => Some(Language::Json),
+        BodyType::Xml => Some(Language::Xml),
+        BodyType::Yaml => Some(Language::Yaml),
+        _ => None,
+    }
+}
+
+/// The page title is not part of the page, but the text view would show it.
+fn without_title(html: SharedString) -> SharedString {
+    let lower = html.to_ascii_lowercase();
+    let Some(start) = lower.find("<title") else { return html };
+    let Some(end) = lower[start..].find("</title>") else { return html };
+    format!("{}{}", &html[..start], &html[start + end + "</title>".len()..]).into()
+}
+
+/// Simplified rendering of an HTML page: no scripts and no style sheets.
+fn html_preview(at: u64, html: SharedString) -> impl IntoElement {
+    let html = without_title(html);
+    // One identifier per response: the scroll position does not carry over.
+    let view = TextView::html(("preview", at), html).scrollable(true).selectable(true).on_link_click(|url, _, _, cx| {
+        // The page comes from a server: it must not make the system open a file or start a program.
+        if url.starts_with("http://") || url.starts_with("https://") {
+            cx.open_url(url);
+        }
+    });
+    div().flex_1().min_h_0().text_sm().child(view)
 }
 
 fn line_hint(cx: &App) -> Div {
@@ -508,6 +561,18 @@ impl LiteApp {
         self.opened.sort_by_key(|key| books.iter().position(|book| *book == key.book));
     }
 
+    /// Moves a tab to the place of another one of the same collection.
+    fn move_tab(&mut self, dragged: Key, target: Key, cx: &mut Context<Self>) {
+        let position = |key| self.opened.iter().position(|k| *k == key);
+        if let (Some(from), Some(to)) = (position(dragged), position(target))
+            && dragged.book == target.book
+        {
+            self.opened.remove(from);
+            self.opened.insert(to, dragged);
+            cx.notify();
+        }
+    }
+
     /// Tint of a collection; neutral for drafts created without a collection.
     fn book_color(&self, book: usize, cx: &App) -> Hsla {
         let rank = self.shown.iter().position(|b| *b == book);
@@ -582,7 +647,7 @@ impl LiteApp {
             Body::File(file) => path = file,
             Body::None => {}
         }
-        let language = if kind == BodyType::Json { "json" } else { "text" };
+        let language = body_language(kind).map_or("text", Language::highlighter);
         self.fields[BODY_TAB].state.update(cx, |s, cx| s.set_highlighter(language, cx));
         self.fields[BODY_TAB].load(text, window, cx);
         self.fields[VARIABLES].load(variables, window, cx);
@@ -591,6 +656,46 @@ impl LiteApp {
         }
         self.form.update(cx, |t, cx| t.load(parts, content, window, cx));
         self.body_file.update(cx, |s, cx| s.set_value(path, window, cx));
+    }
+
+    /// Indents the body, or the GraphQL variables. The change can be undone in the editor.
+    fn format_body(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(request) = self.request() else { return };
+        let (field, language) = match body_language(BodyType::of(request)) {
+            _ if self.graphql => (VARIABLES, Language::Json),
+            Some(language @ (Language::Json | Language::Xml)) => (BODY_TAB, language),
+            _ => return,
+        };
+        let text = self.fields[field].state.read(cx).value();
+        if text.trim().is_empty() {
+            return;
+        }
+        let formatted = match format::format(language, &text) {
+            Ok(formatted) => formatted,
+            Err(e) => {
+                self.message = Some(format!("Not formatted: {e:#}.").into());
+                cx.notify();
+                return;
+            }
+        };
+        self.message = None;
+        if formatted != text.as_ref() {
+            self.fields[field].state.update(cx, |s, cx| s.replace_all(formatted, window, cx));
+            self.fields[field].highlight(&self.scope.borrow(), cx);
+            self.touch_request(cx);
+        }
+        cx.notify();
+    }
+
+    /// Shows a response body in the response editor, with the colors of its language.
+    fn show_body(&mut self, key: Option<Key>, window: &mut Window, cx: &mut Context<Self>) {
+        let sent = key.and_then(|key| self.sent.get(&key));
+        let shown = sent.map(|s| s.shown.clone()).unwrap_or_default();
+        let language = sent.and_then(|s| s.outcome.response.as_ref()).map_or(Language::Json, language);
+        self.response.update(cx, |s, cx| {
+            s.set_highlighter(language.highlighter(), cx);
+            s.set_value(shown, window, cx);
+        });
     }
 
     fn change_body_type(&mut self, kind: BodyType, window: &mut Window, cx: &mut Context<Self>) {
@@ -879,7 +984,7 @@ impl LiteApp {
         self.load_body(window, cx);
         self.load_auth(window, cx);
         self.url.update(cx, |s, cx| s.set_value("", window, cx));
-        self.response.update(cx, |s, cx| s.set_value("", window, cx));
+        self.show_body(None, window, cx);
         self.refresh_scope(cx);
     }
 
@@ -963,8 +1068,7 @@ impl LiteApp {
             s.set_items(methods, window, cx);
             s.set_selected_index(Some(IndexPath::new(row)), window, cx);
         });
-        let shown = self.sent.get(&key).map(|s| s.shown.clone()).unwrap_or_default();
-        self.response.update(cx, |s, cx| s.set_value(shown, window, cx));
+        self.show_body(Some(key), window, cx);
         self.load_runs(key, window, cx);
         self.refresh_scope(cx);
         self.show_in_tree(cx);
@@ -1186,7 +1290,15 @@ impl LiteApp {
             // Wide enough to read the name, even in a narrow horizontal tab.
             return tab.when(self.prefs.tabs == TabLayout::Horizontal, |el| el.w(px(260.))).child(input);
         }
-        tab.child(div().flex_auto().min_w_0().truncate().when(draft, |el| el.italic()).child(node.name.clone()))
+        let name = SharedString::from(node.name.clone());
+        let drop_mark = theme::selected(cx);
+        tab.on_drag(DraggedTab(key), move |_, grip, _, cx| cx.new(|_| DragLabel { name: name.clone(), grip }))
+            // Tabs stay grouped by collection.
+            .drag_over::<DraggedTab>(move |style, dragged, _, _| {
+                if dragged.0.book == key.book && dragged.0 != key { style.bg(drop_mark) } else { style }
+            })
+            .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| this.move_tab(dragged.0, key, cx)))
+            .child(div().flex_auto().min_w_0().truncate().when(draft, |el| el.italic()).child(node.name.clone()))
             .child(
                 div().when(!selected, |el| el.invisible().group_hover(group, |s| s.visible())).child(
                     Button::new("close").ghost().xsmall().icon(IconName::Close).on_click(
@@ -1373,6 +1485,16 @@ impl LiteApp {
         })
     }
 
+    /// Shown when the editor holds a language that can be indented.
+    fn format_button(&self, cx: &mut Context<Self>) -> Option<Button> {
+        let request = self.request()?;
+        (self.graphql || matches!(BodyType::of(request), BodyType::Json | BodyType::Xml)).then(|| {
+            let tooltip = if self.graphql { "Indents the variables" } else { "Indents the body" };
+            Button::new("format-body").ghost().small().label("Format").tooltip(tooltip)
+                .on_click(cx.listener(|this, _, window, cx| this.format_body(window, cx)))
+        })
+    }
+
     fn body_tab(&self, request: &Request, cx: &mut Context<Self>) -> Div {
         let kind = BodyType::of(request);
         let muted = cx.theme().muted_foreground;
@@ -1533,7 +1655,10 @@ impl LiteApp {
                         this.tab = TABS[*index].0;
                         cx.notify();
                     }))
-                    .when_some(body_menu, |bar, menu| bar.suffix(div().flex_none().ml_1().pl_1().border_l_1().border_color(cx.theme().border).child(menu))),
+                    .when_some(body_menu, |bar, menu| {
+                        let format = self.format_button(cx);
+                        bar.suffix(h_flex().flex_none().gap_1().ml_1().pl_1().border_l_1().border_color(cx.theme().border).children(format).child(menu))
+                    }),
             )
             .child(v_flex().flex_1().min_h_0().p_2().child(content)))
     }
@@ -1561,15 +1686,20 @@ impl LiteApp {
         let headers: Vec<AnyElement> = response.into_iter().flat_map(|r| &r.headers)
             .map(|(k, v)| div().child(format!("{k}: {v}")).into_any_element())
             .collect();
+        let html = sent.filter(|s| s.outcome.response.as_ref().is_some_and(|r| language(r) == Language::Html));
+        let preview = html.map(|s| (s.at, s.shown.clone()));
+        // The preview tab only exists for HTML: another response shows its body.
+        let tab = if self.response_tab == PREVIEW_TAB && preview.is_none() { 0 } else { self.response_tab };
         div().size_full().p(theme::GAP).child(theme::panel(cx).flex().flex_col().size_full()
             .child(
-                TabBar::new("response-tabs").underline().flex_none().px_3().selected_index(self.response_tab)
+                TabBar::new("response-tabs").underline().flex_none().px_3().selected_index(tab)
                     .child(Tab::new().label("Response"))
                     .child(
                         Tab::new().label("Headers")
                             .when_some(Content::count(response.map_or(0, |r| r.headers.len())).badge(cx), |tab, badge| tab.suffix(badge)),
                     )
                     .child(Tab::new().label("History").when_some(Content::count(self.runs.len()).badge(cx), |tab, badge| tab.suffix(badge)))
+                    .when(preview.is_some(), |bar| bar.child(Tab::new().label("Preview")))
                     .on_click(cx.listener(|this, index: &usize, _, cx| {
                         this.response_tab = *index;
                         cx.notify();
@@ -1579,9 +1709,11 @@ impl LiteApp {
             .when_some(outcome.and_then(|o| o.error.clone()), |el, error| {
                 el.child(div().flex_none().px_3().pt_2().text_sm().text_color(theme.danger).child(error))
             })
-            .child(v_flex().flex_1().min_h_0().p_2().child(if self.response_tab == runs::TAB {
+            .child(v_flex().flex_1().min_h_0().p_2().child(if let (PREVIEW_TAB, Some((at, html))) = (tab, preview) {
+                html_preview(at, html).into_any_element()
+            } else if tab == runs::TAB {
                 self.runs_tab(cx).into_any_element()
-            } else if self.response_tab == 0 {
+            } else if tab == 0 {
                 div().flex_1().min_h_0().child(Editor::new(&self.response).appearance(false).h_full().readonly(true)).into_any_element()
             } else {
                 v_flex()
@@ -1667,6 +1799,9 @@ fn main() {
     let path = std::env::args_os().nth(1).map(PathBuf::from);
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
+        let xml = tree_sitter_xml::LANGUAGE_XML.into();
+        LanguageRegistry::singleton()
+            .register("xml", &GrammarConfig::new("xml", xml, vec![], tree_sitter_xml::XML_HIGHLIGHT_QUERY, "", ""));
         cx.bind_keys([
             KeyBinding::new("ctrl-enter", Send, None),
             KeyBinding::new("ctrl-o", Open, None),

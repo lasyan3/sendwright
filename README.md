@@ -30,7 +30,7 @@ In Insomnia, export the collection in the **Insomnia v5** format (YAML).
   shown collection. Each collection remembers its active environment.
 - **History** (below the response): the last 20 runs of each request, with their response; click one to show it again.
 - Open requests are tabs, vertical on the right or horizontal on top depending on the preferences; each keeps its last response. Middle-click or `Ctrl+W` to close,
-  double-click to rename. They are reopened at startup, except unsaved requests.
+  double-click to rename, drag to reorder within their collection. They are reopened at startup, except unsaved requests.
 - Tabs are grouped by collection, under its name. A dot of the same tint marks that name
   and the collection in the tree.
 - **Unsaved request**: `Ctrl+N`, or the "+" button of the tabs, opens a request in italics that can be sent without being added to the
@@ -47,6 +47,9 @@ In Insomnia, export the collection in the **Insomnia v5** format (YAML).
   written in the URL, table or bulk editing (one line per entry).
 - **Body**: multipart or URL-encoded form, GraphQL, JSON, XML, YAML, EDN, text, file or none.
   Changing the type updates the `Content-Type` header; a question is asked if the content cannot be converted.
+  JSON, XML and YAML are colored. "Format" indents JSON and XML (the variables, for GraphQL); `Ctrl+Z` undoes it.
+- **Response**: colored according to its `Content-Type`; JSON and XML are indented. An HTML response has a "Preview"
+  tab: a simplified rendering, without scripts or style sheets.
 - **Auth**: API key, Basic, Bearer, inherited from the parent or none.
 - **Headers**: as a table or in bulk. **Scripts**: pre-request and after response.
 - **Env.**: as JSON or as a table, where each value is text or JSON (number, list, object…).
@@ -121,7 +124,7 @@ After changing the dependencies, `node tools/third-party-licenses.mjs` updates `
 
 ## Code
 
-`src/model.rs` import · `src/render.rs` variables · `src/script.rs` and `assets/js/prelude.js` scripts ·
+`src/model.rs` import · `src/render.rs` variables · `src/format.rs` indentation · `src/script.rs` and `assets/js/prelude.js` scripts ·
 `src/save.rs` saving · `src/history.rs` history · `src/prefs.rs` preferences · `src/tree.rs` tree and sorting · `src/edit.rs` body types, authentication and URL import · `src/http.rs` sending · `src/pipeline.rs` steps of a run · `src/vars.rs` value of the displayed variables ·
 `src/main.rs` interface · `src/workspace.rs` collections and autosave · `src/environments.rs` environments · `src/runs.rs` sending and history · `src/drafts.rs` unsaved requests · `src/sidebar.rs` left menu · `src/table.rs` name / value table · `src/input.rs` fields with variables · `src/look.rs` badges, icons and indicators · `src/theme.rs` and `assets/theme.json` theme and panels · `tests/end_to_end.rs` tests.
 
