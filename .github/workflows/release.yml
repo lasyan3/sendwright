@@ -2,19 +2,11 @@ name: Release build
 
 on:
   push:
-    branches: [master]
     tags: ['v*']
-  pull_request:
-    branches: [master]
   workflow_dispatch:
 
 permissions:
   contents: read
-
-# A newer commit on the same pull request cancels the build in progress; other builds all finish.
-concurrency:
-  group: release-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.sha) }}
-  cancel-in-progress: true
 
 jobs:
   windows:
