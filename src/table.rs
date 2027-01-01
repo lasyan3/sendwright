@@ -12,9 +12,13 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sendwright::model::{FormPart, Vars};
 use serde_json::Value;
+use std::path::PathBuf;
 
 /// Emitted after each change made by the user.
 pub struct Edited;
+
+/// Emitted when the user chooses a file with the file dialog.
+pub struct Picked(pub PathBuf);
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Content {
@@ -52,6 +56,7 @@ pub struct Table {
 }
 
 impl EventEmitter<Edited> for Table {}
+impl EventEmitter<Picked> for Table {}
 
 impl Table {
     pub fn new(scope: SharedScope) -> Self {
@@ -170,6 +175,7 @@ impl Table {
                 && let Some(path) = paths.pop()
             {
                 this.update_in(cx, |this, window, cx| {
+                    cx.emit(Picked(path.clone()));
                     this.edit(id, cx, |part| part.file = Some(path.display().to_string()));
                     this.show_value(id, window, cx);
                 })

@@ -31,6 +31,15 @@ pub fn append_query(url: &str, query: &str) -> String {
     format!("{url}{glue}{query}{}", fragment.map(|f| format!("#{f}")).unwrap_or_default())
 }
 
+/// Scheme, host and port a URL sends to.
+pub fn origin(url: &str) -> String {
+    let url = complete_url(url).unwrap_or_default();
+    let Some((scheme, rest)) = url.split_once("://") else { return url };
+    let authority = &rest[..rest.find(['/', '?']).unwrap_or(rest.len())];
+    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    format!("{scheme}://{host}").to_ascii_lowercase()
+}
+
 /// Adds `http://` if needed, encodes forbidden characters and removes the fragment.
 pub fn complete_url(url: &str) -> Result<String> {
     let mut url = url.trim().to_owned();

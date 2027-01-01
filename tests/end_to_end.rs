@@ -504,7 +504,7 @@ collection:
     std::fs::write(&path, "content").unwrap();
     let Body::Multipart(parts) = &mut request(&mut c, 1).body else { panic!() };
     parts.push(FormPart { name: "doc".into(), file: Some(path.display().to_string()), ..Default::default() });
-    let e = send(&c, 1);
+    let e = echo(&pipeline::prepare(c.clone(), 1, 0, Client::default()).send().0);
     assert!(e["body"].as_str().unwrap().contains("content"));
     assert!(e["headers"]["content-type"].as_str().unwrap().starts_with("multipart/form-data; boundary="));
     let params = &saved(&c)[1]["body"]["params"];
@@ -1070,4 +1070,100 @@ fn overlapping_and_numerous_secrets_are_all_masked() {
     assert_eq!(redact.text("é abcdefghijkl é abcdefgh"), "é [masked] é [masked]");
     // A secret cut by the limit does not stay.
     assert_eq!(redact.bytes(b"0123456789abcdefgh", 14), b"0123456789[mas");
+}
+
+/// Collection with a file body and a multipart body naming `path`.
+fn uploading(path: &std::path::Path, scripts: &str) -> Collection {
+    let doc = json!({ "type": "collection.insomnia.rest/5.0", "name": "T",
+        "environments": { "name": "Base", "data": { "host": server(), "path": path } },
+        "collection": [
+            { "name": "file", "method": "POST", "url": "{{ _.host }}/echo", "scripts": { "preRequest": scripts },
+              "body": { "mimeType": "application/octet-stream", "fileName": "{{ _.path }}" } },
+            { "name": "multipart", "method": "POST", "url": "{{ _.host }}/echo",
+              "body": { "mimeType": "multipart/form-data", "params": [{ "name": "f", "type": "file", "fileName": "{{ _.path }}" }] } },
+        ] });
+    Collection::parse(&doc.to_string()).unwrap()
+}
+
+#[test]
+fn files_are_listed_before_anything_is_sent() {
+    let folder = scratch("upload");
+    let file = folder.join("secret.txt");
+    std::fs::write(&file, "file content").unwrap();
+    let c = uploading(&folder.join(".").join("secret.txt"), "");
+    for i in 0..2 {
+        let staged = pipeline::prepare(c.clone(), i, 0, Client::default());
+        // Resolved: this is the file that would be read.
+        assert_eq!(staged.files().len(), 1);
+        assert_eq!(staged.files()[0].path, std::fs::canonicalize(&file).unwrap());
+        assert_eq!(staged.files()[0].size, Some(12));
+        assert!(staged.destination().starts_with("http://127.0.0.1:"));
+        let (o, _) = staged.refuse("no");
+        assert!(o.response.is_none() && o.sent.is_empty() && o.error.as_deref() == Some("no"));
+
+        let o = pipeline::run(&c, i, 0, &Client::default());
+        assert!(o.response.is_none() && o.error.unwrap().contains("not confirmed"));
+
+        let (o, _) = pipeline::prepare(c.clone(), i, 0, Client::default()).send();
+        assert!(echo(&o)["body"].as_str().unwrap().contains("file content"));
+    }
+    // A script changes the file through a variable: the list follows.
+    let other = folder.join("other.txt");
+    std::fs::write(&other, "x").unwrap();
+    let script = format!("pm.environment.set('path', {})", json!(other));
+    let staged = pipeline::prepare(uploading(&file, &script), 0, 0, Client::default());
+    assert_eq!(staged.files()[0].path, std::fs::canonicalize(&other).unwrap());
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn files_that_cannot_be_sent_are_refused() {
+    use sendwright::attach::{Attachment, MAX_UPLOAD, is_device_path, is_network_path};
+    let folder = scratch("refused");
+    let error = |path: &std::path::Path| {
+        let o = pipeline::run(&uploading(path, ""), 0, 0, &Client::default());
+        assert!(o.response.is_none());
+        o.error.unwrap()
+    };
+    assert!(error(&folder.join("missing")).contains("missing"));
+    assert!(error(&folder).contains("not a regular file"));
+    assert!(error("relative.txt".as_ref()).contains("not a full path"));
+    let huge = folder.join("huge");
+    std::fs::File::create(&huge).unwrap().set_len(MAX_UPLOAD + 1).unwrap();
+    assert!(error(&huge).contains("more than 200 MB"));
+    #[cfg(unix)]
+    assert!(error("/dev/zero".as_ref()).contains("not a regular file"));
+
+    // The size is checked again while reading, over all the files of the request.
+    let file = folder.join("ten");
+    std::fs::write(&file, [b'x'; 10]).unwrap();
+    let attachment = Attachment::resolve(file.to_str().unwrap()).unwrap();
+    let mut budget = 15;
+    assert_eq!(attachment.read(&mut budget).unwrap().len(), 10);
+    assert!(attachment.read(&mut budget).is_err());
+    std::fs::remove_file(&file).unwrap();
+    assert!(attachment.read(&mut 100).is_err());
+    std::fs::remove_dir_all(&folder).unwrap();
+
+    assert!(is_network_path(r"\\server\share\f") && is_network_path("//server/share") && is_network_path(r"\\?\UNC\s\f"));
+    assert!(!is_network_path(r"\\?\C:\f") && !is_network_path(r"C:\f") && !is_network_path(r"\\.\pipe\x"));
+    assert!(is_device_path(r"\\.\PhysicalDrive0") && !is_device_path(r"\\server\f"));
+}
+
+#[test]
+fn accepted_files_depend_on_the_collection_and_destination() {
+    use sendwright::http::origin;
+    assert_eq!(origin("HTTPS://user:pw@Example.com:8443/a?b#c"), "https://example.com:8443");
+    assert_eq!(origin("example.com/a"), "http://example.com");
+
+    let folder = scratch("allowed");
+    let path = folder.join("preferences.json");
+    let mut prefs = Preferences::default();
+    prefs.allow_file("a.yaml", "/tmp/f", "https://one");
+    prefs.save(&path).unwrap();
+    let prefs = Preferences::load(&path).unwrap();
+    assert!(prefs.file_allowed("a.yaml", "/tmp/f", "https://one"));
+    assert!(!prefs.file_allowed("a.yaml", "/tmp/f", "https://two"));
+    assert!(!prefs.file_allowed("b.yaml", "/tmp/f", "https://one"));
+    std::fs::remove_dir_all(&folder).unwrap();
 }

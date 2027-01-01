@@ -1,5 +1,6 @@
 //! Steps of a run: pre-request scripts, rendering, HTTP, after-response scripts.
 use crate::{
+    attach::{self, Attachment},
     edit,
     http::{self, Client, Prepared, Response},
     model::{Body, Collection, Kind, Node, Pair, Request, Vars},
@@ -67,9 +68,9 @@ fn merge(current: &mut Vars, before: &Vars, after: Vars) -> bool {
     changed
 }
 
-struct Run<'a> {
-    collection: &'a Collection,
-    client: &'a Client,
+struct Run {
+    collection: Collection,
+    client: Client,
     node: Node,
     request: Request,
     folders: Vec<(usize, Vars)>,
@@ -80,43 +81,136 @@ struct Run<'a> {
     out: Outcome,
 }
 
+/// Piece of a body: files are only read once the user has accepted them.
+enum Chunk {
+    Bytes(Vec<u8>),
+    /// Rank in the attachments.
+    File(usize),
+}
+
+#[derive(Default)]
+struct Files(Vec<Attachment>);
+
+impl Files {
+    fn add(&mut self, path: &str) -> Result<Chunk> {
+        self.0.push(Attachment::resolve(path)?);
+        Ok(Chunk::File(self.0.len() - 1))
+    }
+}
+
+/// A run stopped before sending: the pre-request scripts have run and the request is ready.
+pub struct Staged {
+    run: Run,
+    /// `None` if the run failed before sending.
+    ready: Option<(Prepared, Option<Vec<Chunk>>)>,
+    files: Vec<Attachment>,
+}
+
+/// Runs the pre-request scripts and renders the request. Nothing of the request is sent, and no file is read.
 /// `env`: 0 for the base environment, otherwise the index of the sub-environment.
-pub fn run(collection: &Collection, node: usize, env: usize, client: &Client) -> Outcome {
-    let Kind::Request(request) = &collection.nodes[node].kind else {
-        return Outcome { error: Some("request type not supported".into()), ..Default::default() };
-    };
+pub fn prepare(collection: Collection, node: usize, env: usize, client: Client) -> Staged {
     let folder_vars = |i: usize| match &collection.nodes[i].kind {
         Kind::Folder { vars } => vars.clone(),
         _ => Vars::new(),
     };
+    let (request, error) = match &collection.nodes[node].kind {
+        Kind::Request(request) => ((**request).clone(), None),
+        _ => (Request::default(), Some("request type not supported".to_owned())),
+    };
     let mut run = Run {
-        collection,
-        client,
         node: collection.nodes[node].clone(),
-        request: (**request).clone(),
+        request,
         folders: collection.ancestors(node).into_iter().map(|i| (i, folder_vars(i))).collect(),
         base: collection.envs[0].data.clone(),
         sub: (env > 0).then(|| collection.envs[env].data.clone()),
         env,
         locals: Vars::new(),
-        out: Outcome::default(),
+        out: Outcome { error, ..Default::default() },
+        client,
+        collection,
     };
-    if let Err(e) = run.execute() {
-        run.out.error = Some(format!("{e:#}"));
+    let (mut ready, mut files) = (None, Files::default());
+    if run.out.error.is_none() {
+        match run.stage(&mut files) {
+            Ok(staged) => ready = Some(staged),
+            Err(e) => run.out.error = Some(format!("{e:#}")),
+        }
     }
-    run.out.envs = vec![(0, run.base)];
-    run.out.envs.extend(run.sub.map(|vars| (env, vars)));
-    run.out.folders = run.folders;
-    run.out
+    let files = if ready.is_some() { files.0 } else { vec![] };
+    Staged { run, ready, files }
 }
 
-impl Run<'_> {
-    fn execute(&mut self) -> Result<()> {
+impl Staged {
+    /// Files of this computer that sending would read.
+    pub fn files(&self) -> &[Attachment] {
+        &self.files
+    }
+
+    /// Where the request goes: scheme, host and port.
+    pub fn destination(&self) -> String {
+        self.ready.as_ref().map_or_else(String::new, |(prepared, _)| http::origin(&prepared.url))
+    }
+
+    /// The collection as it was when the run started.
+    pub fn collection(&self) -> &Collection {
+        &self.run.collection
+    }
+
+    /// Reads the files, sends the request and runs the after-response scripts.
+    pub fn send(mut self) -> (Outcome, Collection) {
+        if let Some((prepared, body)) = self.ready.take()
+            && let Err(e) = self.run.send(prepared, body, &self.files)
+        {
+            self.run.out.error = Some(format!("{e:#}"));
+        }
+        self.finish()
+    }
+
+    /// Gives up, keeping what the pre-request scripts did.
+    pub fn refuse(mut self, reason: &str) -> (Outcome, Collection) {
+        if self.ready.take().is_some() {
+            self.run.out.error = Some(reason.to_owned());
+        }
+        self.finish()
+    }
+
+    fn finish(self) -> (Outcome, Collection) {
+        let Run { collection, base, sub, env, folders, mut out, .. } = self.run;
+        out.envs = vec![(0, base)];
+        out.envs.extend(sub.map(|vars| (env, vars)));
+        out.folders = folders;
+        (out, collection)
+    }
+}
+
+/// Runs a request from start to end. A request that sends a file is refused: see `prepare`.
+pub fn run(collection: &Collection, node: usize, env: usize, client: &Client) -> Outcome {
+    let staged = prepare(collection.clone(), node, env, client.clone());
+    let sent = if staged.files().is_empty() { staged.send() } else { staged.refuse("the files to send were not confirmed") };
+    sent.0
+}
+
+impl Run {
+    fn stage(&mut self, files: &mut Files) -> Result<(Prepared, Option<Vec<Chunk>>)> {
         if self.script(false)? {
             bail!("request cancelled by the script (skipRequest)");
         }
-        let prepared = self.prepare()?;
+        let (prepared, body) = self.render(files)?;
         self.out.url = prepared.url.clone();
+        Ok((prepared, body))
+    }
+
+    fn send(&mut self, mut prepared: Prepared, body: Option<Vec<Chunk>>, files: &[Attachment]) -> Result<()> {
+        if let Some(chunks) = body {
+            let (mut bytes, mut budget) = (vec![], attach::MAX_UPLOAD);
+            for chunk in chunks {
+                match chunk {
+                    Chunk::Bytes(content) => bytes.extend(content),
+                    Chunk::File(i) => bytes.extend(files[i].read(&mut budget).context("body")?),
+                }
+            }
+            prepared.body = Some(bytes);
+        }
         self.out.sent.push(prepared.remembered());
         self.out.response = Some(self.client.send(&prepared)?);
         // The response stays visible even if the after-response script fails.
@@ -132,7 +226,7 @@ impl Run<'_> {
             return Ok(false);
         };
         let state = self.state(after);
-        let result = script::run(&source, &state, self.client);
+        let result = script::run(&source, &state, &self.client);
         self.out.logs.extend(result.logs);
         if let Some(state) = &result.state {
             self.absorb(state, after);
@@ -221,7 +315,7 @@ impl Run<'_> {
         }
     }
 
-    fn prepare(&mut self) -> Result<Prepared> {
+    fn render(&mut self, files: &mut Files) -> Result<(Prepared, Option<Vec<Chunk>>)> {
         let layers = std::iter::once(&self.base)
             .chain(&self.sub)
             .chain(self.folders.iter().map(|(_, v)| v))
@@ -246,48 +340,46 @@ impl Run<'_> {
 
         let body_vars = |s: &str| if r.render_body { vars.text(s) } else { Ok(s.to_owned()) };
         let mut mime = edit::content_type(r.body_mime.as_deref()).map(str::to_owned);
-        out.body = match &r.body {
+        let bytes = |content: Vec<u8>| Some(vec![Chunk::Bytes(content)]);
+        let body = match &r.body {
             Body::None => None,
             Body::Text(t) if t.is_empty() => None,
-            Body::Text(t) => Some(body_vars(t).context("body")?.into_bytes()),
+            Body::Text(t) => bytes(body_vars(t).context("body")?.into_bytes()),
             Body::Form(f) => {
                 let f = pairs(f).context("body")?;
-                Some(http::form(f.iter().map(|(k, v)| (k.as_str(), v.as_str()))).into_bytes())
+                bytes(http::form(f.iter().map(|(k, v)| (k.as_str(), v.as_str()))).into_bytes())
             }
             Body::File(path) if path.is_empty() => bail!("body: no file chosen"),
-            Body::File(path) => {
-                let path = vars.text(path)?;
-                Some(std::fs::read(&path).with_context(|| format!("reading {path}"))?)
-            }
+            Body::File(path) => Some(vec![files.add(&vars.text(path)?).context("body")?]),
             Body::Multipart(parts) => {
                 let mut seed = [0u8; 16];
                 getrandom::fill(&mut seed).map_err(|e| anyhow!("{e}"))?;
                 let boundary = format!("sendwright-{:032x}", u128::from_ne_bytes(seed));
-                let mut bytes = vec![];
+                // A quote or a line break would end the header.
+                let quoted = |s: &str| s.replace('"', "%22").replace('\r', "%0D").replace('\n', "%0A");
+                let mut chunks = vec![];
                 for part in parts.iter().filter(|p| !p.disabled) {
-                    let name = vars.text(&part.name)?.replace('"', "%22");
+                    let name = quoted(&vars.text(&part.name)?);
                     let mut head = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"");
                     let content = match &part.file {
                         Some(path) => {
                             let path = vars.text(path)?;
                             let file = std::path::Path::new(&path).file_name().unwrap_or_default().to_string_lossy();
-                            head += &format!("; filename=\"{file}\"\r\nContent-Type: application/octet-stream");
-                            std::fs::read(&path).with_context(|| format!("reading {path}"))?
+                            head += &format!("; filename=\"{}\"\r\nContent-Type: application/octet-stream", quoted(&file));
+                            files.add(&path).context("body")?
                         }
-                        None => vars.text(&part.value)?.into_bytes(),
+                        None => Chunk::Bytes(vars.text(&part.value)?.into_bytes()),
                     };
-                    bytes.extend_from_slice(head.as_bytes());
-                    bytes.extend_from_slice(b"\r\n\r\n");
-                    bytes.extend(content);
-                    bytes.extend_from_slice(b"\r\n");
+                    head += "\r\n\r\n";
+                    chunks.extend([Chunk::Bytes(head.into_bytes()), content, Chunk::Bytes(b"\r\n".to_vec())]);
                 }
-                bytes.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+                chunks.push(Chunk::Bytes(format!("--{boundary}--\r\n").into_bytes()));
                 out.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-type"));
                 mime = Some(format!("multipart/form-data; boundary={boundary}"));
-                Some(bytes)
+                Some(chunks)
             }
         };
-        if let (Some(mime), Some(_)) = (mime, &out.body) {
+        if let (Some(mime), Some(_)) = (mime, &body) {
             out.header("Content-Type", mime);
         }
 
@@ -304,7 +396,7 @@ impl Run<'_> {
             }
             out.authenticate(&auth)?;
         }
-        Ok(out)
+        Ok((out, body))
     }
 }
 

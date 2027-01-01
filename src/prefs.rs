@@ -201,6 +201,25 @@ impl Preferences {
         self.collection_mut(collection)["collapsed"] = json!(collapsed);
     }
 
+    /// The user accepted that requests of this collection send this file to this origin.
+    pub fn file_allowed(&self, collection: &str, file: &str, origin: &str) -> bool {
+        let files = self.collection(collection)["files"].as_array();
+        files.is_some_and(|files| files.contains(&json!({ "file": file, "to": origin })))
+    }
+
+    pub fn allow_file(&mut self, collection: &str, file: &str, origin: &str) {
+        if self.file_allowed(collection, file, origin) {
+            return;
+        }
+        let files = &mut self.collection_mut(collection)["files"];
+        if !files.is_array() {
+            *files = json!([]);
+        }
+        if let Some(files) = files.as_array_mut() {
+            files.push(json!({ "file": file, "to": origin }));
+        }
+    }
+
     /// Forgets the settings of a deleted collection.
     pub fn forget(&mut self, collection: &str) {
         if let Some(all) = self.source.get_mut("collections").and_then(Value::as_object_mut) {

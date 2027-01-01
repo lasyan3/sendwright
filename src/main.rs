@@ -57,7 +57,7 @@ use std::{
     rc::Rc,
 };
 use sidebar::{DragLabel, Rename};
-use table::{Edited, Table};
+use table::{Edited, Picked, Table};
 use workspace::Book;
 
 actions!(sendwright, [Send, Open, Save, NewDraft, CloseTab, EditPreferences]);
@@ -215,6 +215,8 @@ struct LiteApp {
     response_tab: usize,
     /// Requests being sent.
     sending: HashSet<Key>,
+    /// Files chosen with the file dialog, by collection: the next send does not ask about them.
+    picked: HashSet<(String, PathBuf)>,
     sent: HashMap<Key, Sent>,
     /// History of the shown request.
     runs: Vec<Entry>,
@@ -414,6 +416,7 @@ impl LiteApp {
                     _ => {}
                 });
             }),
+            cx.subscribe(&form, |this, _, Picked(path): &Picked, _| this.remember_picked(path)),
             cx.subscribe(&body_file, |this, state, event: &InputEvent, cx| {
                 if let InputEvent::Change = event {
                     let path = state.read(cx).value().to_string();
@@ -505,6 +508,7 @@ impl LiteApp {
             tab: PARAMS_TAB,
             response_tab: 0,
             sending: HashSet::new(),
+            picked: HashSet::new(),
             sent: HashMap::new(),
             runs: vec![],
             reading: Task::ready(()),
@@ -757,6 +761,7 @@ impl LiteApp {
             {
                 this.update_in(cx, |this, window, cx| {
                     if this.key() == selected && matches!(this.request(), Some(r) if matches!(r.body, Body::File(_))) {
+                        this.remember_picked(&path);
                         let path = path.display().to_string();
                         this.edit_request(cx, |r| r.body = Body::File(path.clone()));
                         this.body_file.update(cx, |s, cx| s.set_value(path, window, cx));

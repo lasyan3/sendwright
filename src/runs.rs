@@ -8,11 +8,15 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sendwright::{
+    attach::{self, Attachment},
     history::History,
     model::Kind,
-    pipeline,
+    pipeline::{self, Staged},
 };
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 /// Position of the history among the response tabs.
 pub const TAB: usize = 2;
@@ -26,6 +30,12 @@ pub fn date(at: u64) -> String {
 /// Time in milliseconds, which dates the runs.
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Line of the question about a file.
+fn describe(file: &Attachment) -> String {
+    let size = file.size.map_or("network location".to_owned(), |s| size(s as usize));
+    format!("{} ({size})", attach::shown(&file.path))
 }
 
 /// Refusal of an action that would remove what a request being sent needs.
@@ -142,16 +152,95 @@ impl LiteApp {
         cx.notify();
         let at = now();
         let (collection, env, client) = (self.collection().clone(), self.books[key.book].env, self.client.clone());
+        let work = cx.background_spawn(async move { pipeline::prepare(collection, key.node, env, client) });
+        cx.spawn_in(window, async move |this, cx| {
+            let staged = work.await;
+            this.update_in(cx, |this, window, cx| this.confirm_files(key, at, staged, window, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// A file chosen in the file dialog is accepted by that very choice.
+    pub fn remember_picked(&mut self, path: &Path) {
+        if let Ok(path) = std::fs::canonicalize(path) {
+            self.picked.insert((self.books[self.current].path.clone(), path));
+        }
+    }
+
+    /// Asks before sending files of this computer that the user has not accepted for this destination: a collection
+    /// coming from elsewhere can name any of them.
+    fn confirm_files(&mut self, key: Key, at: u64, staged: Staged, window: &mut Window, cx: &mut Context<Self>) {
+        let (collection, to) = (self.books[key.book].path.clone(), staged.destination());
+        let mut unknown = vec![];
+        let mut accepted = false;
+        for file in staged.files() {
+            let name = file.path.display().to_string();
+            if self.picked.remove(&(collection.clone(), file.path.clone())) {
+                self.prefs.allow_file(&collection, &name, &to);
+                accepted = true;
+            } else if !self.prefs.file_allowed(&collection, &name, &to) {
+                unknown.push(file.clone());
+            }
+        }
+        if accepted && self.prefs_readable {
+            self.save_prefs(cx);
+        }
+        if unknown.is_empty() {
+            return self.deliver(key, at, staged, None, window, cx);
+        }
+        // Only one question at a time: dropping this one would leave the request waiting forever.
+        if self.asking {
+            let reason = "not sent: answer the open question, then send again";
+            return self.deliver(key, at, staged, Some(reason), window, cx);
+        }
+        let message = match unknown.len() {
+            1 => "Send this file of your computer?".to_owned(),
+            n => format!("Send these {n} files of your computer?"),
+        };
+        let detail = format!(
+            "“{}” sends to {to}:\n\n{}\n\nOnly accept if you expect it.",
+            self.node(key).name,
+            unknown.iter().map(describe).collect::<Vec<_>>().join("\n")
+        );
+        self.ask(&message, &detail, &["Send", "Cancel"], window, cx, move |this, answer, window, cx| {
+            if answer != 0 {
+                return this.deliver(key, at, staged, Some("not sent: sending the file was cancelled"), window, cx);
+            }
+            for file in &unknown {
+                this.prefs.allow_file(&collection, &file.path.display().to_string(), &to);
+            }
+            if this.prefs_readable {
+                this.save_prefs(cx);
+            }
+            this.deliver(key, at, staged, None, window, cx);
+        });
+    }
+
+    /// Sends a prepared request, or gives up for `refused`, then shows and records the run.
+    fn deliver(
+        &mut self,
+        key: Key,
+        at: u64,
+        staged: Staged,
+        refused: Option<&'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let env = self.books[key.book].env;
         let history = self.history(key).filter(|_| self.prefs.history);
         let (retention, masked) = (self.prefs.retention(), self.prefs.masked.clone());
         let work = cx.background_spawn(async move {
-            let outcome = pipeline::run(&collection, key.node, env, &client);
-            let shown = outcome.response.as_ref().map(pretty).unwrap_or_default();
-            let method = match &collection.nodes[key.node].kind {
-                Kind::Request(r) => r.method.as_str(),
-                _ => "",
+            let method = match &staged.collection().nodes[key.node].kind {
+                Kind::Request(r) => r.method.clone(),
+                _ => String::new(),
             };
-            let recorded = history.map_or(Ok(at), |h| h.record(at, method, &collection.env_label(env), &outcome, retention, &masked));
+            let (outcome, collection) = match refused {
+                Some(reason) => staged.refuse(reason),
+                None => staged.send(),
+            };
+            let shown = outcome.response.as_ref().map(pretty).unwrap_or_default();
+            let recorded = history
+                .map_or(Ok(at), |h| h.record(at, &method, &collection.env_label(env), &outcome, retention, &masked));
             (outcome, SharedString::from(shown), recorded, collection)
         });
         cx.spawn_in(window, async move |this, cx| {

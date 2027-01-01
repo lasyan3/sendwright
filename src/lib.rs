@@ -1,4 +1,5 @@
 //! Client core, independent of the interface: import, variables, scripts and HTTP.
+pub mod attach;
 pub mod edit;
 pub mod format;
 pub mod history;

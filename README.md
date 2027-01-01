@@ -51,6 +51,9 @@ In Insomnia, export the collection in the **Insomnia v5** format (YAML).
 - **Body**: multipart or URL-encoded form, GraphQL, JSON, XML, YAML, EDN, text, file or none.
   Changing the type updates the `Content-Type` header; a question is asked if the content cannot be converted.
   JSON, XML and YAML are colored. "Format" indents JSON and XML (the variables, for GraphQL); `Ctrl+Z` undoes it.
+- **Files**: before a file or multipart body sends a file of this computer, a question shows its full path and the
+  destination. It is not asked again for the same file, collection and destination (scheme, host and port), nor for a
+  file just chosen with "Choose…". Only regular files, named by their full path, up to 200 MB per request.
 - **Response**: colored according to its `Content-Type`; JSON and XML are indented. An HTML response has a "Preview"
   tab: a simplified rendering, without scripts or style sheets.
 - **Auth**: API key, Basic, Bearer, inherited from the parent or none.
@@ -79,7 +82,8 @@ The gear button (`Ctrl+,`) opens the preferences, saved on every change in
 - `workspace`: collection files, in the order they were added.
 - `opened`: open requests, in tab order; `shown` marks the one on screen.
 - `sort`: tree sorting (`"manual"` by default, `"name-asc"`, `"name-desc"` or `"recent"`).
-- `collections`: for each file, the active environment, the collapsed state and when each request was last sent.
+- `collections`: for each file, the active environment, the collapsed state, when each request was last sent and the
+  files accepted to be sent (`files`).
 
 ## Saving
 
