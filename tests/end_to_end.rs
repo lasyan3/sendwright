@@ -2,13 +2,14 @@
 use sendwright::{
     http::Client,
     model::{Collection, Kind},
-    pipeline::{self, Outcome},
+    pipeline::{self, Options, Outcome},
     prefs::{Preferences, ResponseLayout, TabLayout},
 };
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
+    time::{Duration, Instant},
 };
 
 /// `/echo` returns method, URL, headers and body; `/status/N` returns N; `/redirect` redirects to `/echo`.
@@ -395,7 +396,7 @@ fn preferences_survive_a_restart() {
     prefs.save(&path).unwrap();
     let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     let expected = json!({ "futur": 1, "tabs": "vertical", "response": "below", "environment": "json",
-        "history": true, "historyRuns": 20, "historyDays": 0, "masked": [] });
+        "history": true, "historyRuns": 20, "historyDays": 0, "masked": [], "scripts": true });
     assert_eq!(saved, expected);
 
     std::fs::write(&path, "{ invalid").unwrap();
@@ -504,7 +505,7 @@ collection:
     std::fs::write(&path, "content").unwrap();
     let Body::Multipart(parts) = &mut request(&mut c, 1).body else { panic!() };
     parts.push(FormPart { name: "doc".into(), file: Some(path.display().to_string()), ..Default::default() });
-    let e = echo(&pipeline::prepare(c.clone(), 1, 0, Client::default()).send().0);
+    let e = echo(&pipeline::prepare(c.clone(), 1, 0, Client::default(), Default::default()).send().0);
     assert!(e["body"].as_str().unwrap().contains("content"));
     assert!(e["headers"]["content-type"].as_str().unwrap().starts_with("multipart/form-data; boundary="));
     let params = &saved(&c)[1]["body"]["params"];
@@ -1092,7 +1093,7 @@ fn files_are_listed_before_anything_is_sent() {
     std::fs::write(&file, "file content").unwrap();
     let c = uploading(&folder.join(".").join("secret.txt"), "");
     for i in 0..2 {
-        let staged = pipeline::prepare(c.clone(), i, 0, Client::default());
+        let staged = pipeline::prepare(c.clone(), i, 0, Client::default(), Default::default());
         // Resolved: this is the file that would be read.
         assert_eq!(staged.files().len(), 1);
         assert_eq!(staged.files()[0].path, std::fs::canonicalize(&file).unwrap());
@@ -1104,14 +1105,14 @@ fn files_are_listed_before_anything_is_sent() {
         let o = pipeline::run(&c, i, 0, &Client::default());
         assert!(o.response.is_none() && o.error.unwrap().contains("not confirmed"));
 
-        let (o, _) = pipeline::prepare(c.clone(), i, 0, Client::default()).send();
+        let (o, _) = pipeline::prepare(c.clone(), i, 0, Client::default(), Default::default()).send();
         assert!(echo(&o)["body"].as_str().unwrap().contains("file content"));
     }
     // A script changes the file through a variable: the list follows.
     let other = folder.join("other.txt");
     std::fs::write(&other, "x").unwrap();
     let script = format!("pm.environment.set('path', {})", json!(other));
-    let staged = pipeline::prepare(uploading(&file, &script), 0, 0, Client::default());
+    let staged = pipeline::prepare(uploading(&file, &script), 0, 0, Client::default(), Default::default());
     assert_eq!(staged.files()[0].path, std::fs::canonicalize(&other).unwrap());
     std::fs::remove_dir_all(&folder).unwrap();
 }
@@ -1166,4 +1167,103 @@ fn accepted_files_depend_on_the_collection_and_destination() {
     assert!(!prefs.file_allowed("a.yaml", "/tmp/f", "https://two"));
     assert!(!prefs.file_allowed("b.yaml", "/tmp/f", "https://one"));
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// Runs a single request with a pre-request script, giving scripts `seconds`.
+fn limited(pre: &str, seconds: u64, scripts: bool) -> Outcome {
+    let doc = json!({ "type": "collection.insomnia.rest/5.0", "name": "T",
+        "environments": { "name": "Base", "data": { "host": server() } },
+        "collection": [{ "name": "r", "method": "GET", "url": "{{ _.host }}/echo", "meta": { "id": "req_1" },
+            "scripts": { "preRequest": pre } }] });
+    let options = Options { scripts, script_timeout: Duration::from_secs(seconds) };
+    pipeline::prepare(Collection::parse(&doc.to_string()).unwrap(), 0, 0, Client::default(), options).send().0
+}
+
+#[test]
+fn scripts_can_be_turned_off() {
+    let o = limited("throw new Error('ran')", 5, false);
+    assert!(o.scripts_skipped && o.error.is_none() && o.response.is_some() && o.calls.is_empty());
+    assert!(!limited("1", 5, true).scripts_skipped);
+    assert!(!Preferences::unreadable().scripts);
+}
+
+#[test]
+fn requests_sent_by_scripts_are_listed_and_masked() {
+    use sendwright::history::{History, Retention};
+    let o = limited(
+        "const h = pm.environment.get('host');
+         const r = await pm.sendRequest({ url: h + '/echo?client_secret=call-SECRET-1', method: 'POST', body: 'x',
+             header: { Authorization: 'Bearer call-SECRET-2' } });
+         console.log(r.text(), r.headers.get('set-cookie'));
+         await pm.sendRequest('http://127.0.0.1:1').catch(() => {});",
+        10,
+        true,
+    );
+    assert_eq!(o.error, None);
+    let calls: Vec<_> = o.calls.iter().map(|c| (c.method.as_str(), c.status, c.error.is_some())).collect();
+    assert_eq!(calls, [("POST", Some(200), false), ("GET", None, true)]);
+
+    let root = scratch("calls");
+    let history = History::new(&root, "c", "r");
+    let at = history.record(1, "GET", "", &o, Retention::default(), &[]).unwrap();
+    let file = root_file(&root, at);
+    assert!(!file.contains("SECRET"), "{file}");
+    let (_, read) = history.read(at).unwrap();
+    assert_eq!(read.calls.len(), 2);
+    assert!(read.calls[0].url.ends_with("/echo?client_secret=[masked]"));
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn scripts_stop_in_time() {
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let silent = format!("http://{}", silent.local_addr().map(|a| (std::mem::forget(silent), a).1).unwrap());
+    let check = |script: &str, expected: &str| {
+        let start = Instant::now();
+        let o = limited(script, 2, true);
+        let error = o.error.unwrap_or_default();
+        assert!(error.contains(expected), "{script}: {error}");
+        assert!(start.elapsed() < Duration::from_secs(5), "{script}: {:?}", start.elapsed());
+    };
+    check("while (true) {}", "stopped after 2 s");
+    check("try { while (true) {} } catch { while (true) {} }", "stopped after 2 s");
+    check("for (;;) await Promise.resolve();", "stopped after 2 s");
+    check("setInterval(() => {}, 1); await new Promise(() => {});", "stopped after 2 s");
+    // A call cannot outlast the script.
+    check(&format!("await new Promise(r => setTimeout(r, 1500)); await pm.sendRequest('{silent}'); while (true) {{}}"), "stopped after 2 s");
+    // Native code is not interrupted: the template itself is bounded.
+    let loops = "{% for a in range(10000) %}{% for b in range(10000) %}{% endfor %}{% endfor %}";
+    check(&format!("pm.variables.replaceIn('{loops}')"), "too long");
+    // Out of memory, then errors are still reported.
+    let o = limited("const a = []; for (;;) a.push('x'.repeat(1e6) + a.length);", 10, true);
+    assert!(o.error.is_some() && o.response.is_none());
+}
+
+#[test]
+fn what_scripts_print_and_send_is_bounded() {
+    let o = limited("const s = 'é'.repeat(1e5); for (let i = 0; i < 500; i++) console.log(s);", 20, true);
+    assert_eq!(o.error, None);
+    assert!(o.logs.iter().map(|l| l.text.len()).sum::<usize>() < 1_100_000);
+    assert!(o.logs.last().unwrap().text.ends_with("dropped]"));
+    assert_eq!(limited("for (let i = 0; i < 5000; i++) console.log('a');", 20, true).logs.len(), 1001);
+
+    let o = limited("for (let i = 0; i < 101; i++) await pm.sendRequest('http://127.0.0.1:1').catch(e => console.log(e.message));", 20, true);
+    assert_eq!(o.calls.len(), 100);
+    assert!(o.logs.last().unwrap().text.contains("more than 100"));
+}
+
+#[test]
+fn templates_in_variables_are_bounded() {
+    let loops = "{% for a in range(10000) %}{% for b in range(10000) %}{% endfor %}{% endfor %}";
+    let c = collection(&format!(
+        "environments: {{ name: B, data: {{ bomb: '{loops}' }} }}
+collection:
+  - {{ name: r, method: GET, url: 'HOST/{{{{ _.bomb }}}}' }}
+"
+    ));
+    let start = Instant::now();
+    let o = pipeline::run(&c, 0, 0, &Client::default());
+    assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+    // As for any variable that cannot be rendered, its text is used as is.
+    assert!(o.url.contains("{% for"), "{}", o.url);
 }

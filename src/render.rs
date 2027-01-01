@@ -4,6 +4,9 @@ use anyhow::{Result, anyhow};
 use minijinja::{Environment, UndefinedBehavior};
 use serde_json::Value;
 
+/// Instructions one template can run: far more than any variable needs, and a fraction of a second.
+const FUEL: u64 = 500_000;
+
 pub struct Renderer {
     engine: Environment<'static>,
     context: Vars,
@@ -14,6 +17,7 @@ fn engine() -> Environment<'static> {
     e.set_undefined_behavior(UndefinedBehavior::Strict);
     e.set_auto_escape_callback(|_| minijinja::AutoEscape::None);
     e.set_keep_trailing_newline(true);
+    e.set_fuel(Some(FUEL));
     e
 }
 
@@ -32,6 +36,7 @@ fn render_str(engine: &Environment, context: &Vars, source: &str) -> Result<Stri
         let detail = e.detail().unwrap_or_default();
         let place = e.range().and_then(|r| source.get(r)).unwrap_or("");
         match e.kind() {
+            minijinja::ErrorKind::OutOfFuel => anyhow!("the template runs for too long (endless loop?)"),
             minijinja::ErrorKind::UndefinedError => anyhow!("variable not found: {}", place.trim()),
             _ if detail.contains("unknown statement") => {
                 anyhow!("unsupported template tag ({detail})")

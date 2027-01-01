@@ -15,9 +15,13 @@ impl LiteApp {
         let Some(&first) = with_scripts.first() else { return };
         let names: Vec<String> = with_scripts.iter().map(|book| format!("“{}”", self.books[*book].name())).collect();
         let message = if names.len() == 1 { "This collection has scripts" } else { "These collections have scripts" };
+        let when = match self.prefs.scripts {
+            true => "Scripts run when you send a request, without asking.",
+            false => "Scripts are turned off for now. Once turned on, they run when you send a request, without asking.",
+        };
         let detail = format!(
-            "{}\n\nScripts run when you send a request, without asking. They can change variables and send requests \
-             to any server.\n\nOnly send requests from collections you trust.",
+            "{}\n\n{when} They can change variables and send requests to any server.\n\n\
+             Only send requests from collections you trust.",
             names.join("\n")
         );
         self.ask(message, &detail, &["Show scripts", "Close"], window, cx, move |this, answer, window, cx| {

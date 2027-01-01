@@ -5,10 +5,11 @@ use crate::{
     http::{self, Client, Prepared, Response},
     model::{Body, Collection, Kind, Node, Pair, Request, Vars},
     render::Renderer,
-    script::{self, Log},
+    script::{self, Call, Log},
 };
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
+use std::time::Duration;
 
 pub struct Test {
     pub name: String,
@@ -23,6 +24,10 @@ pub struct Outcome {
     pub error: Option<String>,
     pub tests: Vec<Test>,
     pub logs: Vec<Log>,
+    /// Requests made by the scripts.
+    pub calls: Vec<Call>,
+    /// The request has scripts, but they are turned off.
+    pub scripts_skipped: bool,
     /// Variables changed by the scripts, to put back into the collection.
     pub envs: Vec<(usize, Vars)>,
     pub folders: Vec<(usize, Vars)>,
@@ -68,7 +73,23 @@ fn merge(current: &mut Vars, before: &Vars, after: Vars) -> bool {
     changed
 }
 
+/// What a run is allowed to do.
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    /// Scripts of the collection, its folders and the request are run.
+    pub scripts: bool,
+    /// Time given to each of the pre-request and after-response scripts.
+    pub script_timeout: Duration,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self { scripts: true, script_timeout: script::TIMEOUT }
+    }
+}
+
 struct Run {
+    options: Options,
     collection: Collection,
     client: Client,
     node: Node,
@@ -108,7 +129,7 @@ pub struct Staged {
 
 /// Runs the pre-request scripts and renders the request. Nothing of the request is sent, and no file is read.
 /// `env`: 0 for the base environment, otherwise the index of the sub-environment.
-pub fn prepare(collection: Collection, node: usize, env: usize, client: Client) -> Staged {
+pub fn prepare(collection: Collection, node: usize, env: usize, client: Client, options: Options) -> Staged {
     let folder_vars = |i: usize| match &collection.nodes[i].kind {
         Kind::Folder { vars } => vars.clone(),
         _ => Vars::new(),
@@ -128,6 +149,7 @@ pub fn prepare(collection: Collection, node: usize, env: usize, client: Client) 
         out: Outcome { error, ..Default::default() },
         client,
         collection,
+        options,
     };
     let (mut ready, mut files) = (None, Files::default());
     if run.out.error.is_none() {
@@ -185,7 +207,7 @@ impl Staged {
 
 /// Runs a request from start to end. A request that sends a file is refused: see `prepare`.
 pub fn run(collection: &Collection, node: usize, env: usize, client: &Client) -> Outcome {
-    let staged = prepare(collection.clone(), node, env, client.clone());
+    let staged = prepare(collection.clone(), node, env, client.clone(), Options::default());
     let sent = if staged.files().is_empty() { staged.send() } else { staged.refuse("the files to send were not confirmed") };
     sent.0
 }
@@ -225,9 +247,14 @@ impl Run {
         let Some(source) = script::join(all.map(|s| if after { s.after.as_str() } else { s.pre.as_str() })) else {
             return Ok(false);
         };
+        if !self.options.scripts {
+            self.out.scripts_skipped = true;
+            return Ok(false);
+        }
         let state = self.state(after);
-        let result = script::run(&source, &state, &self.client);
+        let result = script::run(&source, &state, &self.client, self.options.script_timeout);
         self.out.logs.extend(result.logs);
+        self.out.calls.extend(result.calls);
         if let Some(state) = &result.state {
             self.absorb(state, after);
         }

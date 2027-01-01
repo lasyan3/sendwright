@@ -10,6 +10,8 @@ use ureq::{
 };
 
 const MAX_BODY: u64 = 200 * 1024 * 1024;
+/// Time for a request, redirects and reading of the response included.
+const TIMEOUT: Duration = Duration::from_secs(30);
 /// Characters not allowed in a URL; existing `%XX` sequences are kept.
 const UNSAFE: &AsciiSet = &CONTROLS.add(b' ').add(b'"').add(b'<').add(b'>').add(b'`').add(b'{').add(b'}').add(b'|').add(b'\\').add(b'^');
 const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~');
@@ -185,7 +187,7 @@ impl Default for Client {
             .http_status_as_error(false)
             .allow_non_standard_methods(true)
             .max_redirects_will_error(false)
-            .timeout_global(Some(Duration::from_secs(30)))
+            .timeout_global(Some(TIMEOUT))
             .user_agent(concat!("sendwright/", env!("CARGO_PKG_VERSION")))
             .tls_config(tls)
             .build()
@@ -196,6 +198,11 @@ impl Default for Client {
 
 impl Client {
     pub fn send(&self, p: &Prepared) -> Result<Response> {
+        self.send_within(p, TIMEOUT)
+    }
+
+    /// Like `send`, giving up after `timeout` if it is shorter than the usual one.
+    pub fn send_within(&self, p: &Prepared, timeout: Duration) -> Result<Response> {
         let url = complete_url(&p.url)?;
         let method = Method::from_bytes(p.method.as_bytes()).map_err(|_| anyhow!("invalid method: {}", p.method))?;
         let mut request = Request::builder().method(method).uri(&url);
@@ -205,9 +212,10 @@ impl Client {
             request = request.header(key, value);
         }
         let start = Instant::now();
+        let timeout = timeout.min(TIMEOUT);
         let sent = match &p.body {
-            Some(body) => self.run(request.body(&body[..]).with_context(|| format!("invalid URL: {url}"))?, p),
-            None => self.run(request.body(()).with_context(|| format!("invalid URL: {url}"))?, p),
+            Some(body) => self.run(request.body(&body[..]).with_context(|| format!("invalid URL: {url}"))?, p, timeout),
+            None => self.run(request.body(()).with_context(|| format!("invalid URL: {url}"))?, p, timeout),
         };
         let mut response = sent.map_err(|e| anyhow!("sending failed: {e}"))?;
         let body = response.body_mut().with_config().limit(MAX_BODY).read_to_vec().context("reading the response")?;
@@ -229,8 +237,9 @@ impl Client {
         &self,
         request: Request<impl ureq::AsSendBody>,
         p: &Prepared,
+        timeout: Duration,
     ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
-        let config = self.agent.configure_request(request);
+        let config = self.agent.configure_request(request).timeout_global(Some(timeout));
         let config = if p.no_redirect { config.max_redirects(0) } else { config };
         self.agent.run(config.build())
     }

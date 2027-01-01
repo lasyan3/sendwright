@@ -109,8 +109,25 @@ impl LiteApp {
             )
     }
 
+    fn script_settings(&self, cx: &mut Context<Self>) -> Div {
+        v_flex()
+            .gap_2()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Scripts"))
+            .child(
+                Checkbox::new("scripts-enabled").label("Run the scripts of the collections").checked(self.prefs.scripts)
+                    .on_change(cx.listener(|this, on: &bool, _, cx| {
+                        this.prefs.scripts = *on;
+                        this.save_prefs(cx);
+                    })),
+            )
+            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(
+                "Scripts can change variables and send requests to any server. Those requests and what the scripts print \
+                 are shown in the Console tab of the response.",
+            ))
+    }
+
     pub fn privacy_pane(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let history = self.history_settings(cx);
+        let (history, scripts) = (self.history_settings(cx), self.script_settings(cx));
         let pane = theme::panel(cx)
             .flex()
             .flex_col()
@@ -127,7 +144,7 @@ impl LiteApp {
                             .on_click(cx.listener(|this, _, window, cx| this.close_config(window, cx))),
                     ),
             )
-            .child(div().id("privacy").flex().flex_col().flex_1().min_h_0().gap_4().overflow_y_scroll().text_sm().child(history));
+            .child(div().id("privacy").flex().flex_col().flex_1().min_h_0().gap_4().overflow_y_scroll().text_sm().child(history).child(scripts));
         div().size_full().p(theme::GAP).child(pane)
     }
 }

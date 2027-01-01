@@ -78,8 +78,10 @@ const HEADERS_TAB: usize = 2;
 const SCRIPTS_TAB: usize = 3;
 const ENV_TAB: usize = 5;
 const AUTH_TAB: usize = 7;
-/// Position of the HTML preview among the response tabs, after the history.
-const PREVIEW_TAB: usize = 3;
+/// Position of the console among the response tabs, after the history.
+const CONSOLE_TAB: usize = 3;
+/// Position of the HTML preview, the last one.
+const PREVIEW_TAB: usize = 4;
 /// Editors of the Scripts tab.
 const SCRIPTS: [(usize, &str); 2] = [(SCRIPTS_TAB, "Pre-request"), (4, "After response")];
 /// GraphQL variables editor, shown below the body.
@@ -481,7 +483,7 @@ impl LiteApp {
         });
         let (prefs, prefs_error) = match prefs::default_path().map(|path| Preferences::load(&path)) {
             Some(Err(e)) => {
-                let message = format!("Preferences ignored: {e:#}. The history is off until the preferences are saved.");
+                let message = format!("Preferences ignored: {e:#}. The history and the scripts are off until you turn them on.");
                 (Preferences::unreadable(), Some(message))
             }
             Some(Ok(prefs)) => (prefs, None),
@@ -1722,6 +1724,7 @@ impl LiteApp {
             .collect();
         let html = sent.filter(|s| s.outcome.response.as_ref().is_some_and(|r| language(r) == Language::Html));
         let preview = html.map(|s| (s.at, s.shown.clone()));
+        let traces = outcome.map_or(0, |o| o.calls.len() + o.logs.len());
         // The preview tab only exists for HTML: another response shows its body.
         let tab = if self.response_tab == PREVIEW_TAB && preview.is_none() { 0 } else { self.response_tab };
         div().size_full().p(theme::GAP).child(theme::panel(cx).flex().flex_col().size_full()
@@ -1733,6 +1736,7 @@ impl LiteApp {
                             .when_some(Content::count(response.map_or(0, |r| r.headers.len())).badge(cx), |tab, badge| tab.suffix(badge)),
                     )
                     .child(Tab::new().label("History").when_some(Content::count(self.runs.len()).badge(cx), |tab, badge| tab.suffix(badge)))
+                    .child(Tab::new().label("Console").when_some(Content::count(traces).badge(cx), |tab, badge| tab.suffix(badge)))
                     .when(preview.is_some(), |bar| bar.child(Tab::new().label("Preview")))
                     .on_click(cx.listener(|this, index: &usize, _, cx| {
                         this.response_tab = *index;
@@ -1743,8 +1747,14 @@ impl LiteApp {
             .when_some(outcome.and_then(|o| o.error.clone()), |el, error| {
                 el.child(div().flex_none().px_3().pt_2().text_sm().text_color(theme.danger).child(error))
             })
+            .when(outcome.is_some_and(|o| o.scripts_skipped), |el| {
+                let note = "Scripts are turned off: those of this request did not run.";
+                el.child(div().flex_none().px_3().pt_2().text_sm().text_color(theme.warning).child(note))
+            })
             .child(v_flex().flex_1().min_h_0().p_2().child(if let (PREVIEW_TAB, Some((at, html))) = (tab, preview) {
                 html_preview(at, html).into_any_element()
+            } else if tab == CONSOLE_TAB {
+                self.console_tab(cx).into_any_element()
             } else if tab == runs::TAB {
                 self.runs_tab(cx).into_any_element()
             } else if tab == 0 {
@@ -1761,6 +1771,63 @@ impl LiteApp {
                     .children(headers)
                     .into_any_element()
             })))
+    }
+}
+
+impl LiteApp {
+    /// What the scripts did: the requests they sent, then what they printed.
+    fn console_tab(&self, cx: &App) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let outcome = self.key().and_then(|key| self.sent.get(&key)).map(|s| &s.outcome);
+        let heading = |text: &'static str| div().flex_none().font_weight(FontWeight::SEMIBOLD).child(text);
+        let calls: Vec<_> = outcome
+            .into_iter()
+            .flat_map(|o| &o.calls)
+            .map(|call| {
+                let (status, color) = match call.status {
+                    Some(status) if status < 400 => (status.to_string(), theme.success),
+                    Some(status) => (status.to_string(), theme.danger),
+                    None => ("Failed".into(), theme.danger),
+                };
+                let error = call.error.as_ref().map(|e| div().w_full().text_color(theme.danger).child(e.clone()));
+                v_flex()
+                    .flex_none()
+                    .w_full()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap_3()
+                            .child(look::method_tag(&call.method))
+                            .child(div().flex_none().w(px(45.)).text_color(color).child(status))
+                            .child(div().flex_none().w(px(70.)).text_color(theme.muted_foreground).child(format!("{} ms", call.elapsed.as_millis())))
+                            .child(div().flex_1().min_w_0().child(call.url.clone())),
+                    )
+                    .children(error)
+            })
+            .collect();
+        let logs: Vec<_> = outcome
+            .into_iter()
+            .flat_map(|o| &o.logs)
+            .map(|log| {
+                let color = match log.level.as_str() {
+                    "error" => theme.danger,
+                    "warn" => theme.warning,
+                    _ => theme.foreground,
+                };
+                div().flex_none().w_full().text_color(color).child(log.text.clone())
+            })
+            .collect();
+        let empty = calls.is_empty() && logs.is_empty();
+        v_flex()
+            .id("console")
+            .flex_1()
+            .min_h_0()
+            .gap_1()
+            .overflow_y_scroll()
+            .text_sm()
+            .when(empty, |el| el.child(div().text_color(theme.muted_foreground).child("The scripts sent no request and printed nothing.")))
+            .when(!calls.is_empty(), |el| el.child(heading("Requests sent by the scripts")).children(calls))
+            .when(!logs.is_empty(), |el| el.child(heading("Console output")).children(logs))
     }
 }
 

@@ -28,6 +28,10 @@ In Insomnia, export the collection in the **Insomnia v5** format (YAML).
   A collection created in the application is a file in `%APPDATA%\sendwright\collections`.
 - **Scripts of a collection**: opening a file that contains scripts shows a warning, since they run when a request is sent.
   "Scripts…" (right-click the collection) shows all of them: those of the collection, its folders and its requests.
+  "History and security…" in the preferences turns all scripts off; requests are then sent without them, with a notice.
+- **Console** (below the response): the requests sent by `sendRequest`, with their status, and what the scripts printed.
+- **Limits**: each script has 30 s, `sendRequest` calls included, and 256 MB of memory. It can send 100 requests and print
+  1 MB. A template that loops too long is refused. A script can still reach any server.
 - **Environments**: the button next to the list adds, renames, copies, deletes and activates the sub-environments of the
   shown collection. Each collection remembers its active environment.
 - **History** (below the response): the last runs of each request (20 by default), with their response; click one to show
@@ -79,6 +83,7 @@ The gear button (`Ctrl+,`) opens the preferences, saved on every change in
 - `history`: `true` (default) or `false`, whether runs are written to disk. `historyRuns`: runs kept for each request
   (20 by default). `historyDays`: runs older than that are deleted (0, the default: no limit).
 - `masked`: more names of headers, parameters and fields to hide from the history.
+- `scripts`: `true` (default) or `false`, whether the scripts of the collections run.
 - `workspace`: collection files, in the order they were added.
 - `opened`: open requests, in tab order; `shown` marks the one on screen.
 - `sort`: tree sorting (`"manual"` by default, `"name-asc"`, `"name-desc"` or `"recent"`).
@@ -98,7 +103,8 @@ Insomnia only sees the changes after the file is imported again.
 
 The history is in `%APPDATA%\sendwright\history` (`~/.config/sendwright/history` outside Windows), **unencrypted**. For each
 run it keeps: the time, the method, the URL, the environment name, the status, the duration, the response headers and the
-first 5 MB of the response body, the error message, the results of the tests and what the scripts printed. The body and the
+first 5 MB of the response body, the error message, the results of the tests, what the scripts printed and the method,
+URL and status of the requests they sent. The body and the
 headers of the request are not kept. Drafts have no history.
 
 Secrets are replaced by `[masked]` before a run is written:
@@ -117,7 +123,7 @@ history is the masked one. Runs written by earlier versions are not rewritten: d
 
 Deleting a request, or the file of a collection, clears its history. **"Remove from the list" keeps it.** "History and
 security…" in the preferences can delete the whole history, turn it off, and limit the number and the age of the runs; the
-limits are applied again at each start. If the preferences file is unreadable, nothing new is written.
+limits are applied again at each start. If the preferences file is unreadable, nothing new is written and no script runs.
 
 ## Limitations
 

@@ -1,5 +1,5 @@
 //! Sending a request and the history of its runs.
-use crate::{Key, LiteApp, PREVIEW_TAB, Sent, look, pretty, size, theme, workspace::history_root};
+use crate::{CONSOLE_TAB, Key, LiteApp, PREVIEW_TAB, Sent, look, pretty, size, theme, workspace::history_root};
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -11,7 +11,7 @@ use sendwright::{
     attach::{self, Attachment},
     history::History,
     model::Kind,
-    pipeline::{self, Staged},
+    pipeline::{self, Options, Staged},
 };
 use std::{
     path::Path,
@@ -152,7 +152,8 @@ impl LiteApp {
         cx.notify();
         let at = now();
         let (collection, env, client) = (self.collection().clone(), self.books[key.book].env, self.client.clone());
-        let work = cx.background_spawn(async move { pipeline::prepare(collection, key.node, env, client) });
+        let options = Options { scripts: self.prefs.scripts, ..Default::default() };
+        let work = cx.background_spawn(async move { pipeline::prepare(collection, key.node, env, client, options) });
         cx.spawn_in(window, async move |this, cx| {
             let staged = work.await;
             this.update_in(cx, |this, window, cx| this.confirm_files(key, at, staged, window, cx)).ok();
@@ -268,8 +269,8 @@ impl LiteApp {
                 if this.key() == Some(key) {
                     // The response replaces an older run still being read.
                     this.reading = Task::ready(());
-                    // Someone looking at the preview keeps it for the new response.
-                    if this.response_tab != PREVIEW_TAB {
+                    // Someone looking at the preview or the console keeps it for the new response.
+                    if !matches!(this.response_tab, PREVIEW_TAB | CONSOLE_TAB) {
                         this.response_tab = 0;
                     }
                     this.show_sent(key, sent, window, cx);

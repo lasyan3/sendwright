@@ -53,6 +53,8 @@ pub struct Preferences {
     pub history_days: u64,
     /// Headers, parameters and fields hidden from the history besides the usual ones.
     pub masked: Vec<String>,
+    /// Scripts of the collections are run.
+    pub scripts: bool,
     /// Content read, to keep the fields unknown to this version.
     source: Map<String, Value>,
 }
@@ -67,6 +69,7 @@ impl Default for Preferences {
             history_runs: Retention::default().runs,
             history_days: 0,
             masked: vec![],
+            scripts: true,
             source: Map::new(),
         }
     }
@@ -75,7 +78,7 @@ impl Default for Preferences {
 impl Preferences {
     /// What to use when the file is unreadable: nothing the user may have turned off.
     pub fn unreadable() -> Self {
-        Self { history: false, ..Self::default() }
+        Self { history: false, scripts: false, ..Self::default() }
     }
 
     pub fn retention(&self) -> Retention {
@@ -102,12 +105,13 @@ impl Preferences {
         let env_table = source.get("environment").and_then(Value::as_str) == Some("table");
         // Anything but `true` turns it off: a mistake in the file must not store more than intended.
         let history = source.get("history").is_none_or(|v| v == true);
+        let scripts = source.get("scripts").is_none_or(|v| v == true);
         let number = |key| source.get(key).and_then(Value::as_u64);
         let history_runs = number("historyRuns").map_or(Retention::default().runs, |n| n.max(1) as usize);
         let history_days = number("historyDays").unwrap_or(0);
         let masked = source.get("masked").and_then(Value::as_array).into_iter().flatten();
         let masked = masked.filter_map(|v| v.as_str().map(str::to_owned)).collect();
-        Ok(Self { tabs, response, env_table, history, history_runs, history_days, masked, source })
+        Ok(Self { tabs, response, env_table, history, history_runs, history_days, masked, scripts, source })
     }
 
     /// Display order of the whole workspace.
@@ -258,6 +262,7 @@ impl Preferences {
         self.source.insert("historyRuns".into(), json!(self.history_runs));
         self.source.insert("historyDays".into(), json!(self.history_days));
         self.source.insert("masked".into(), json!(self.masked));
+        self.source.insert("scripts".into(), json!(self.scripts));
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder).with_context(|| format!("creating {}", folder.display()))?;
         }

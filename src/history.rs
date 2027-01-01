@@ -4,7 +4,7 @@ use crate::{
     http::Response,
     pipeline::{Outcome, Test},
     redact::Redactor,
-    script::Log,
+    script::{Call, Log},
 };
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -141,16 +141,25 @@ impl History {
         let response = outcome.response.as_ref();
         let body = response.map_or(&[][..], |r| &r.body);
         let mut redact = Redactor::new(masked.iter().chain(&outcome.key_names));
-        outcome.sent.iter().for_each(|sent| redact.request(sent));
+        let called = outcome.calls.iter().filter_map(|c| c.sent.as_ref());
+        outcome.sent.iter().chain(called).for_each(|sent| redact.request(sent));
+        for (headers, body) in outcome.calls.iter().filter_map(|c| c.received.as_ref()) {
+            redact.response(headers, body);
+        }
         if let Some(r) = response {
             redact.response(&r.headers, &r.body);
         }
         let hide = |text: &Option<String>| text.as_deref().map(|t| redact.text(t));
         let tests: Vec<_> = outcome.tests.iter().map(|t| json!([redact.text(&t.name), t.status, hide(&t.error)])).collect();
         let logs: Vec<_> = outcome.logs.iter().map(|l| json!([l.level, redact.text(&l.text)])).collect();
+        let calls: Vec<_> = outcome
+            .calls
+            .iter()
+            .map(|c| json!([c.method, redact.url(&c.url), c.status, hide(&c.error), c.elapsed.as_millis() as u64]))
+            .collect();
         let summary = json!({
             "method": method, "url": redact.url(&outcome.url), "env": env, "error": hide(&outcome.error), "tests": tests,
-            "logs": logs, "size": body.len(),
+            "logs": logs, "size": body.len(), "calls": calls, "scriptsSkipped": outcome.scripts_skipped,
             "response": response.map(|r| json!({
                 "status": r.status, "reason": r.reason, "elapsed": r.elapsed.as_millis() as u64,
                 "headers": r.headers.iter().map(|(k, v)| (k, redact.header(k, v))).collect::<Vec<_>>(),
@@ -193,6 +202,18 @@ impl History {
                 .map(|t| Test { name: text(&t[0]), status: text(&t[1]), error: t[2].as_str().map(str::to_owned) })
                 .collect(),
             logs: list(&v["logs"]).map(|l| Log { level: text(&l[0]), text: text(&l[1]) }).collect(),
+            calls: list(&v["calls"])
+                .map(|c| Call {
+                    method: text(&c[0]),
+                    url: text(&c[1]),
+                    status: c[2].as_u64().map(|s| s as u16),
+                    error: c[3].as_str().map(str::to_owned),
+                    elapsed: Duration::from_millis(c[4].as_u64().unwrap_or(0)),
+                    sent: None,
+                    received: None,
+                })
+                .collect(),
+            scripts_skipped: v["scriptsSkipped"] == true,
             ..Default::default()
         };
         Ok((entry, outcome))
