@@ -5,6 +5,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     h_flex,
+    input::Input,
     menu::{DropdownMenu as _, PopupMenuItem},
     v_flex,
 };
@@ -97,6 +98,8 @@ impl LiteApp {
             .child(line("Runs kept for each request").child(runs_menu))
             .child(line("Delete runs older than").child(age_menu))
             .child(div().text_xs().text_color(muted).child("Runs beyond these limits are deleted at once and at each start."))
+            .child(div().child("Secrets are masked before a run is written: authorization, cookies, API keys, tokens and passwords."))
+            .child(line("Also mask these names").child(div().w(px(320.)).child(theme::field(Input::new(&self.masked).small(), cx))))
             .when(!folder.is_empty(), |el| el.child(div().text_xs().text_color(muted).child(format!("Stored, unencrypted, in {folder}"))))
             .child(
                 h_flex().child(

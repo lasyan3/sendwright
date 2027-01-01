@@ -25,6 +25,10 @@ pub struct Outcome {
     /// Variables changed by the scripts, to put back into the collection.
     pub envs: Vec<(usize, Vars)>,
     pub folders: Vec<(usize, Vars)>,
+    /// What was sent, to hide its secrets from the history.
+    pub sent: Vec<Prepared>,
+    /// Names the request gives to its API key, as secret as the usual ones.
+    pub key_names: Vec<String>,
 }
 
 impl Outcome {
@@ -113,6 +117,7 @@ impl Run<'_> {
         }
         let prepared = self.prepare()?;
         self.out.url = prepared.url.clone();
+        self.out.sent.push(prepared.remembered());
         self.out.response = Some(self.client.send(&prepared)?);
         // The response stays visible even if the after-response script fails.
         self.script(true)?;
@@ -216,7 +221,7 @@ impl Run<'_> {
         }
     }
 
-    fn prepare(&self) -> Result<Prepared> {
+    fn prepare(&mut self) -> Result<Prepared> {
         let layers = std::iter::once(&self.base)
             .chain(&self.sub)
             .chain(self.folders.iter().map(|(_, v)| v))
@@ -293,7 +298,11 @@ impl Run<'_> {
             .chain([&self.collection.auth])
             .find(|a| is_active(a));
         if let Some(auth) = auth {
-            out.authenticate(&vars.value(auth).context("authentication")?)?;
+            let auth = vars.value(auth).context("authentication")?;
+            if auth["type"] == "apikey" {
+                self.out.key_names.extend(auth["key"].as_str().map(str::to_owned));
+            }
+            out.authenticate(&auth)?;
         }
         Ok(out)
     }

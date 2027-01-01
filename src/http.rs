@@ -77,7 +77,16 @@ impl Response {
     }
 }
 
+/// Beyond this, a sent body is not kept to look for secrets: it is a file rather than credentials.
+const MAX_REMEMBERED: usize = 1024 * 1024;
+
 impl Prepared {
+    /// Copy kept after sending, to hide its secrets from the history.
+    pub fn remembered(&self) -> Self {
+        let body = self.body.as_ref().filter(|b| b.len() <= MAX_REMEMBERED).cloned();
+        Self { method: self.method.clone(), url: self.url.clone(), headers: self.headers.clone(), body, no_redirect: self.no_redirect }
+    }
+
     pub fn has_header(&self, name: &str) -> bool {
         self.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name))
     }

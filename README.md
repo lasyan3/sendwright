@@ -75,6 +75,7 @@ The gear button (`Ctrl+,`) opens the preferences, saved on every change in
 - `environment`: `"json"` (default) or `"table"`, how the environment is shown.
 - `history`: `true` (default) or `false`, whether runs are written to disk. `historyRuns`: runs kept for each request
   (20 by default). `historyDays`: runs older than that are deleted (0, the default: no limit).
+- `masked`: more names of headers, parameters and fields to hide from the history.
 - `workspace`: collection files, in the order they were added.
 - `opened`: open requests, in tab order; `shown` marks the one on screen.
 - `sort`: tree sorting (`"manual"` by default, `"name-asc"`, `"name-desc"` or `"recent"`).
@@ -95,6 +96,20 @@ The history is in `%APPDATA%\sendwright\history` (`~/.config/sendwright/history`
 run it keeps: the time, the method, the URL, the environment name, the status, the duration, the response headers and the
 first 5 MB of the response body, the error message, the results of the tests and what the scripts printed. The body and the
 headers of the request are not kept. Drafts have no history.
+
+Secrets are replaced by `[masked]` before a run is written:
+
+- the `Authorization`, `Cookie`, `Set-Cookie` and API key headers, and the usual token headers (`X-Auth-Token`…);
+- parameters of a URL such as `api_key`, `access_token` or `signature`, and the password of `user:password@host`;
+- fields such as `access_token`, `refresh_token`, `client_secret` or `password` of a JSON or form body;
+- the API key of the request, whatever its name, and the names listed in "History and security…" (`masked` in the
+  preferences);
+- every other appearance of these values, in the response body, the logs, the test results and the error message, when
+  they are at least 6 characters long.
+
+This cannot find every secret: one under an unusual name, in XML or HTML, transformed by the server, or only printed by a
+script without being sent is written as is. The response shown just after sending is complete; the one read back from the
+history is the masked one. Runs written by earlier versions are not rewritten: delete them if needed.
 
 Deleting a request, or the file of a collection, clears its history. **"Remove from the list" keeps it.** "History and
 security…" in the preferences can delete the whole history, turn it off, and limit the number and the age of the runs; the

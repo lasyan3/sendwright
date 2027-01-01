@@ -3,6 +3,7 @@
 use crate::{
     http::Response,
     pipeline::{Outcome, Test},
+    redact::Redactor,
     script::Log,
 };
 use anyhow::{Context, Result};
@@ -134,26 +135,34 @@ impl History {
         self.dates().into_iter().filter_map(|at| Some(entry(at, &self.open(at).ok()?.0))).collect()
     }
 
-    /// Keeps a run and forgets the oldest ones. Returns its time, shifted if already taken.
-    pub fn record(&self, at: u64, method: &str, env: &str, outcome: &Outcome, retention: Retention) -> Result<u64> {
+    /// Keeps a run, without its secrets, and forgets the oldest ones. Returns its time, shifted if already taken.
+    /// `masked`: headers, parameters and fields to hide besides the usual ones.
+    pub fn record(&self, at: u64, method: &str, env: &str, outcome: &Outcome, retention: Retention, masked: &[String]) -> Result<u64> {
         let response = outcome.response.as_ref();
         let body = response.map_or(&[][..], |r| &r.body);
-        let tests: Vec<_> = outcome.tests.iter().map(|t| json!([t.name, t.status, t.error])).collect();
-        let logs: Vec<_> = outcome.logs.iter().map(|l| json!([l.level, l.text])).collect();
+        let mut redact = Redactor::new(masked.iter().chain(&outcome.key_names));
+        outcome.sent.iter().for_each(|sent| redact.request(sent));
+        if let Some(r) = response {
+            redact.response(&r.headers, &r.body);
+        }
+        let hide = |text: &Option<String>| text.as_deref().map(|t| redact.text(t));
+        let tests: Vec<_> = outcome.tests.iter().map(|t| json!([redact.text(&t.name), t.status, hide(&t.error)])).collect();
+        let logs: Vec<_> = outcome.logs.iter().map(|l| json!([l.level, redact.text(&l.text)])).collect();
         let summary = json!({
-            "method": method, "url": outcome.url, "env": env, "error": outcome.error, "tests": tests, "logs": logs,
-            "size": body.len(),
+            "method": method, "url": redact.url(&outcome.url), "env": env, "error": hide(&outcome.error), "tests": tests,
+            "logs": logs, "size": body.len(),
             "response": response.map(|r| json!({
-                "status": r.status, "reason": r.reason, "headers": r.headers, "elapsed": r.elapsed.as_millis() as u64,
+                "status": r.status, "reason": r.reason, "elapsed": r.elapsed.as_millis() as u64,
+                "headers": r.headers.iter().map(|(k, v)| (k, redact.header(k, v))).collect::<Vec<_>>(),
             })),
         });
-        fs::create_dir_all(&self.folder).with_context(|| format!("creating {}", self.folder.display()))?;
+        create_private_folder(&self.folder).with_context(|| format!("creating {}", self.folder.display()))?;
         // Always after the previous ones, even if the clock went back: otherwise it would be forgotten in their place.
         let at = self.dates().first().map_or(at, |last| at.max(last + 1));
-        let mut file = File::create_new(self.file(at)).context("writing the history")?;
+        let mut file = create_private_file(&self.file(at)).context("writing the history")?;
         // `to_string` escapes line breaks: the summary fits on one line.
         file.write_all(format!("{summary}\n").as_bytes())?;
-        file.write_all(&body[..body.len().min(MAX_BODY)])?;
+        file.write_all(&redact.bytes(body, MAX_BODY))?;
         self.prune(retention, at)?;
         Ok(at)
     }
@@ -217,6 +226,23 @@ fn entry(at: u64, v: &Value) -> Entry {
         size: v["size"].as_u64().unwrap_or(0) as usize,
         error: v["error"].as_str().map(str::to_owned),
     }
+}
+
+/// Only readable by the user. On Windows, the profile folder already is.
+fn create_private_folder(folder: &Path) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(folder)
+}
+
+fn create_private_file(path: &Path) -> std::io::Result<File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
 }
 
 fn remove_folder(folder: &Path) -> Result<()> {

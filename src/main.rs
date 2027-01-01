@@ -209,6 +209,8 @@ struct LiteApp {
     /// Environment in the editor: the collection's one, except when managing environments.
     edited_env: usize,
     env_name: Entity<InputState>,
+    /// Names hidden from the history, separated by commas.
+    masked: Entity<InputState>,
     tab: usize,
     response_tab: usize,
     /// Requests being sent.
@@ -364,7 +366,16 @@ impl LiteApp {
         let form = cx.new(|_| Table::new(scope.clone()));
         let body_file = cx.new(|cx| InputState::new(window, cx).placeholder("file path"));
         let env_name = cx.new(|cx| InputState::new(window, cx).placeholder("Environment name"));
+        let masked = cx.new(|cx| InputState::new(window, cx).placeholder("X-Secret, session_id"));
         let mut subscriptions = vec![
+            cx.subscribe(&masked, |this, state, event: &InputEvent, cx| {
+                if let InputEvent::Change = event {
+                    let names = state.read(cx).value();
+                    let names = names.split(',').map(str::trim).filter(|n| !n.is_empty());
+                    this.prefs.masked = names.map(str::to_owned).collect();
+                    this.save_prefs(cx);
+                }
+            }),
             cx.subscribe_in(&url, window, |this, state, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.send(window, cx),
                 InputEvent::Change => {
@@ -474,6 +485,7 @@ impl LiteApp {
             None => (Preferences::default(), None),
         };
         let prefs_readable = prefs_error.is_none();
+        masked.update(cx, |s, cx| s.set_value(prefs.masked.join(", "), window, cx));
         let mut this = Self {
             client: Client::default(),
             books: vec![Book::empty()],
@@ -489,6 +501,7 @@ impl LiteApp {
             back: None,
             edited_env: 0,
             env_name,
+            masked,
             tab: PARAMS_TAB,
             response_tab: 0,
             sending: HashSet::new(),

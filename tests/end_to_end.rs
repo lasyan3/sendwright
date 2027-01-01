@@ -395,7 +395,7 @@ fn preferences_survive_a_restart() {
     prefs.save(&path).unwrap();
     let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     let expected = json!({ "futur": 1, "tabs": "vertical", "response": "below", "environment": "json",
-        "history": true, "historyRuns": 20, "historyDays": 0 });
+        "history": true, "historyRuns": 20, "historyDays": 0, "masked": [] });
     assert_eq!(saved, expected);
 
     std::fs::write(&path, "{ invalid").unwrap();
@@ -879,7 +879,7 @@ fn history_follows_a_moved_request() {
     let root = std::env::temp_dir().join(format!("sendwright-history-move-{}", std::process::id()));
     let (old, new) = (History::new(&root, "a", "req"), History::new(&root, "b", "req"));
     old.move_to(&new).unwrap();
-    old.record(7, "GET", "Base", &Outcome::default(), Default::default()).unwrap();
+    old.record(7, "GET", "Base", &Outcome::default(), Default::default(), &[]).unwrap();
     old.move_to(&new).unwrap();
     assert_eq!((old.entries().len(), new.entries()[0].at), (0, 7));
     std::fs::remove_dir_all(&root).unwrap();
@@ -895,7 +895,7 @@ fn history_keeps_the_last_runs() {
     assert!(history.entries().is_empty());
     for _ in 0..KEPT + 2 {
         // Same time: each run is still kept separately.
-        history.record(1000, "POST", "Base", &outcome, Retention::default()).unwrap();
+        history.record(1000, "POST", "Base", &outcome, Retention::default(), &[]).unwrap();
     }
     let entries = history.entries();
     assert_eq!((entries.len(), entries[0].at, entries[KEPT - 1].at), (KEPT, 1000 + KEPT as u64 + 1, 1002));
@@ -903,12 +903,15 @@ fn history_keeps_the_last_runs() {
 
     let (entry, read) = history.read(entries[0].at).unwrap();
     let (sent, kept) = (outcome.response.as_ref().unwrap(), read.response.as_ref().unwrap());
-    assert_eq!((&kept.body, &kept.headers, entry.size), (&sent.body, &sent.headers, sent.body.len()));
+    assert_eq!((&kept.body, entry.size), (&sent.body, sent.body.len()));
+    // Except for its secrets, such as the session cookie.
+    let headers = |r: &sendwright::http::Response| r.headers.iter().filter(|(k, _)| k != "set-cookie").cloned().collect::<Vec<_>>();
+    assert_eq!(headers(kept), headers(sent));
     assert_eq!((read.logs[0].text.as_str(), read.tests[0].name.as_str()), ("avant\nmore", "ok"));
 
     let failed = Outcome { error: Some("host not found".into()), ..Default::default() };
     let other = History::new(&root, "b.yaml", "req_1");
-    let at = other.record(5, "GET", "Base", &failed, Retention::default()).unwrap();
+    let at = other.record(5, "GET", "Base", &failed, Retention::default(), &[]).unwrap();
     let (entry, read) = other.read(at).unwrap();
     assert_eq!((entry.status, read.error.as_deref(), read.response.is_none()), (None, Some("host not found"), true));
 
@@ -956,7 +959,7 @@ fn history_retention_and_deletion() {
     let other = History::new(&root, "closed.yaml", "req_1");
     let day = 86_400_000;
     let keep = |runs, max_days: Option<u64>| Retention { runs, max_age: max_days.map(|d| std::time::Duration::from_secs(d * 86_400)) };
-    let record = |h: &History, at, retention| h.record(at, "GET", "", &Outcome::default(), retention).unwrap();
+    let record = |h: &History, at, retention| h.record(at, "GET", "", &Outcome::default(), retention, &[]).unwrap();
     let dates = |h: &History| h.entries().iter().map(|e| e.at / day).collect::<Vec<_>>();
 
     for i in 1..=4 {
@@ -994,4 +997,77 @@ fn history_settings_survive_a_restart() {
     assert!(!Preferences::load(&path).unwrap().history);
     assert!(!Preferences::unreadable().history);
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn secrets_are_masked_in_the_history() {
+    use sendwright::history::{History, Retention};
+    let root = scratch("mask");
+    let c = collection(
+        "environments: { name: B, data: { t: tok-SECRET-1 } }
+collection:
+  - name: bearer
+    method: POST
+    url: 'HOST/echo?access_token=url-SECRET-2&visible=shown-value'
+    headers: [{ name: Cookie, value: 'a=cookie-SECRET-3' }, { name: X-Custom, value: custom-SECRET-4 }]
+    authentication: { type: bearer, token: '{{ t }}' }
+    body: { mimeType: application/json, text: '{\"password\":\"body-SECRET-5\"}' }
+    scripts: { afterResponse: \"console.log(pm.environment.get('t'), pm.response.text()); pm.test('x', () => pm.expect(pm.environment.get('t')).to.equal(1));\" }
+  - name: query key
+    method: GET
+    url: HOST/echo
+    authentication: { type: apikey, key: my-own-name, value: key-SECRET-6, addTo: queryParams }
+  - name: header key
+    method: GET
+    url: HOST/echo
+    authentication: { type: apikey, key: X-Own, value: key-SECRET-7 }
+  - name: refused
+    method: GET
+    url: 'http://user:pass-SECRET-8@127.0.0.1:1/?api_key=key-SECRET-9'
+",
+    );
+    for (i, name) in ["bearer", "query key", "header key", "refused"].into_iter().enumerate() {
+        let history = History::new(&root, "c", name);
+        let mut outcome = pipeline::run(&c, find(&c, name), 0, &Client::default());
+        if let Some(r) = &mut outcome.response {
+            r.headers.push(("location".into(), "http://h/cb?id_token=loc-SECRET-10".into()));
+        }
+        let at = history.record(i as u64, "GET", "", &outcome, Retention::default(), &["x-custom".into()]).unwrap();
+        let file = root_file(&root, at);
+        assert!(!file.contains("SECRET"), "{name}: {file}");
+        assert!(file.contains("[masked]"), "{name}");
+    }
+    let (_, read) = History::new(&root, "c", "bearer").read(0).unwrap();
+    assert_eq!(read.url.split_once('?').unwrap().1, "access_token=[masked]&visible=shown-value");
+    let cookie = &read.response.as_ref().unwrap().headers.iter().find(|(k, _)| k == "set-cookie").unwrap().1;
+    assert_eq!(cookie, "session=[masked]; Path=/");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// Content of the run dated `at`, wherever it is.
+fn root_file(root: &std::path::Path, at: u64) -> String {
+    for collection in std::fs::read_dir(root).unwrap() {
+        for request in std::fs::read_dir(collection.unwrap().path()).unwrap() {
+            if let Ok(text) = std::fs::read_to_string(request.unwrap().path().join(format!("{at}.run"))) {
+                return text;
+            }
+        }
+    }
+    panic!("no run {at}")
+}
+
+#[test]
+fn overlapping_and_numerous_secrets_are_all_masked() {
+    use sendwright::{http::Response, redact::Redactor};
+    let tokens: Vec<_> = (0..20_000).map(|i| serde_json::json!({ "token": format!("tok-{i:08}") })).collect();
+    let response = Response { body: serde_json::to_vec(&tokens).unwrap(), ..Default::default() };
+    let mut redact = Redactor::new([]);
+    redact.response(&[], &response.body);
+    assert!(!String::from_utf8(redact.bytes(&response.body, usize::MAX)).unwrap().contains("tok-"));
+
+    let mut redact = Redactor::new([]);
+    redact.response(&[], br#"[{ "token": "abcdefgh" }, { "token": "efghijkl" }]"#);
+    assert_eq!(redact.text("é abcdefghijkl é abcdefgh"), "é [masked] é [masked]");
+    // A secret cut by the limit does not stay.
+    assert_eq!(redact.bytes(b"0123456789abcdefgh", 14), b"0123456789[mas");
 }

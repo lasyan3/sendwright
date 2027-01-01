@@ -51,6 +51,8 @@ pub struct Preferences {
     pub history_runs: usize,
     /// Runs older than this many days are deleted; 0: no limit.
     pub history_days: u64,
+    /// Headers, parameters and fields hidden from the history besides the usual ones.
+    pub masked: Vec<String>,
     /// Content read, to keep the fields unknown to this version.
     source: Map<String, Value>,
 }
@@ -64,6 +66,7 @@ impl Default for Preferences {
             history: true,
             history_runs: Retention::default().runs,
             history_days: 0,
+            masked: vec![],
             source: Map::new(),
         }
     }
@@ -102,7 +105,9 @@ impl Preferences {
         let number = |key| source.get(key).and_then(Value::as_u64);
         let history_runs = number("historyRuns").map_or(Retention::default().runs, |n| n.max(1) as usize);
         let history_days = number("historyDays").unwrap_or(0);
-        Ok(Self { tabs, response, env_table, history, history_runs, history_days, source })
+        let masked = source.get("masked").and_then(Value::as_array).into_iter().flatten();
+        let masked = masked.filter_map(|v| v.as_str().map(str::to_owned)).collect();
+        Ok(Self { tabs, response, env_table, history, history_runs, history_days, masked, source })
     }
 
     /// Display order of the whole workspace.
@@ -233,6 +238,7 @@ impl Preferences {
         self.source.insert("history".into(), json!(self.history));
         self.source.insert("historyRuns".into(), json!(self.history_runs));
         self.source.insert("historyDays".into(), json!(self.history_days));
+        self.source.insert("masked".into(), json!(self.masked));
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder).with_context(|| format!("creating {}", folder.display()))?;
         }

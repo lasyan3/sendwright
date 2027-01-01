@@ -143,7 +143,7 @@ impl LiteApp {
         let at = now();
         let (collection, env, client) = (self.collection().clone(), self.books[key.book].env, self.client.clone());
         let history = self.history(key).filter(|_| self.prefs.history);
-        let retention = self.prefs.retention();
+        let (retention, masked) = (self.prefs.retention(), self.prefs.masked.clone());
         let work = cx.background_spawn(async move {
             let outcome = pipeline::run(&collection, key.node, env, &client);
             let shown = outcome.response.as_ref().map(pretty).unwrap_or_default();
@@ -151,7 +151,7 @@ impl LiteApp {
                 Kind::Request(r) => r.method.as_str(),
                 _ => "",
             };
-            let recorded = history.map_or(Ok(at), |h| h.record(at, method, &collection.env_label(env), &outcome, retention));
+            let recorded = history.map_or(Ok(at), |h| h.record(at, method, &collection.env_label(env), &outcome, retention, &masked));
             (outcome, SharedString::from(shown), recorded, collection)
         });
         cx.spawn_in(window, async move |this, cx| {
