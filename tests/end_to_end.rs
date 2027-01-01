@@ -81,6 +81,31 @@ fn scripted(pre: &str, after: &str) -> (Collection, Outcome) {
 }
 
 #[test]
+fn every_script_of_a_collection_is_listed() {
+    let c = collection(
+        "scripts: { preRequest: c() }
+collection:
+  - name: A
+    meta: { id: fld_1 }
+    scripts: { afterResponse: a() }
+    children:
+      - { name: r, method: GET, url: x, scripts: { preRequest: r1(), afterResponse: r2() } }
+  - { name: blank, method: GET, url: x, scripts: { preRequest: '  ' } }
+  - { name: socket, url: x, scripts: { preRequest: never() } }
+",
+    );
+    let listed: Vec<_> = c.all_scripts().into_iter().map(|s| (s.place, s.after, s.source)).collect();
+    let expected = [
+        ("Collection", false, "c()"),
+        ("Folder A", true, "a()"),
+        ("Request A / r", false, "r1()"),
+        ("Request A / r", true, "r2()"),
+    ];
+    assert_eq!(listed, expected.map(|(place, after, source)| (place.to_owned(), after, source)));
+    assert!(collection("collection: []").all_scripts().is_empty());
+}
+
+#[test]
 fn environment_cascade_matches_insomnia() {
     let c = fixture("environment-cascade-collection");
     let send = |name, env| {

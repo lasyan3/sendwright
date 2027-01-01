@@ -198,16 +198,23 @@ impl LiteApp {
 
     /// Adds files to the workspace and shows the last one.
     fn open_files(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        let (mut last, mut errors) = (None, vec![]);
+        let (mut last, mut errors, mut new) = (None, vec![], vec![]);
         for path in paths {
             let book = Book::open(&path);
             let known = self.shown.iter().copied().find(|i| self.books[*i].path == book.path);
             match (known, book.error.clone()) {
                 (_, Some(error)) => errors.push(error),
                 // The file was unreadable at startup.
-                (Some(known), None) if self.books[known].document.is_none() => last = self.replace_book(known, book, window, cx),
+                (Some(known), None) if self.books[known].document.is_none() => {
+                    last = self.replace_book(known, book, window, cx);
+                    new.extend(last);
+                }
                 (Some(known), None) => last = Some(known),
-                (None, None) => last = Some(self.add_book(book)),
+                (None, None) => {
+                    let added = self.add_book(book);
+                    new.push(added);
+                    last = Some(added);
+                }
             }
         }
         self.save_workspace(cx);
@@ -218,6 +225,8 @@ impl LiteApp {
         if !errors.is_empty() {
             self.message = Some(errors.join("\n").into());
         }
+        // Deferred: a file given at startup is opened before the window can show a question.
+        cx.defer_in(window, move |this, window, cx| this.warn_about_scripts(&new, window, cx));
         cx.notify();
     }
 
@@ -323,6 +332,8 @@ impl LiteApp {
             return;
         }
         let selected = self.selected.filter(|_| self.current == old).map(|i| self.collection().nodes[i].id.clone());
+        // The file changed outside the application: warns again if it brings other scripts.
+        let new_scripts = book.collection.all_scripts() != self.books[old].collection.all_scripts();
         let Some(new) = self.replace_book(old, book, window, cx) else { return };
         self.message = None;
         let same = selected.and_then(|id| self.books[new].collection.nodes.iter().position(|n| n.id == id));
@@ -330,6 +341,9 @@ impl LiteApp {
             Some(node) => self.select(Key { book: new, node }, window, cx),
             None if self.current == 0 => self.show_book(new, window, cx),
             None => {}
+        }
+        if new_scripts {
+            self.warn_about_scripts(&[new], window, cx);
         }
         cx.notify();
     }

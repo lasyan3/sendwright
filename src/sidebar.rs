@@ -513,6 +513,12 @@ impl LiteApp {
         self.pick_files(window, cx);
     }
 
+    fn scripts_menu(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        if let Target::Root(book) = target {
+            self.show_scripts(book, window, cx);
+        }
+    }
+
     /// Actions offered on a tree row.
     fn row_menu(
         &self,
@@ -557,6 +563,7 @@ impl LiteApp {
             if root.is_some() {
                 menu = menu
                     .item(item("Environments…", Self::manage_envs))
+                    .item(item("Scripts…", Self::scripts_menu))
                     .item(item("Rename", Self::start_rename))
                     .item(item("Show the file", Self::reveal));
                 return menu.separator().item(item("Remove…", Self::remove_book).danger());
@@ -681,6 +688,7 @@ impl LiteApp {
         let current = match self.config {
             Some(Config::Auth(config)) => config == target,
             Some(Config::Environments) => target == Target::Root(self.current),
+            Some(Config::Scripts(book)) => target == Target::Root(book),
             None => self.key().map(Target::Node) == Some(target),
         };
         let hover = theme.accent;

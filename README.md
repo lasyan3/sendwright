@@ -26,6 +26,8 @@ In Insomnia, export the collection in the **Insomnia v5** format (YAML).
 - **Personal Workspace**: the root of the tree holds all the collections, reopened at startup. Right-click a collection for its
   environments, its authentication, to rename it, show its file or remove it (with or without deleting the file).
   A collection created in the application is a file in `%APPDATA%\sendwright\collections`.
+- **Scripts of a collection**: opening a file that contains scripts shows a warning, since they run when a request is sent.
+  "Scripts…" (right-click the collection) shows all of them: those of the collection, its folders and its requests.
 - **Environments**: the button next to the list adds, renames, copies, deletes and activates the sub-environments of the
   shown collection. Each collection remembers its active environment.
 - **History** (below the response): the last 20 runs of each request, with their response; click one to show it again.

@@ -4,7 +4,9 @@ mod drafts;
 mod environments;
 mod input;
 mod look;
+mod prompt;
 mod runs;
+mod scripts;
 mod sidebar;
 mod table;
 mod theme;
@@ -174,6 +176,8 @@ enum Target {
 enum Config {
     Auth(Target),
     Environments,
+    /// Every script of a collection, read only.
+    Scripts(usize),
 }
 
 struct LiteApp {
@@ -793,7 +797,7 @@ impl LiteApp {
     /// Shows settings in place of the request.
     fn show_config(&mut self, config: Config, window: &mut Window, cx: &mut Context<Self>) {
         let book = match config {
-            Config::Auth(Target::Root(book) | Target::Node(Key { book, .. })) => book,
+            Config::Auth(Target::Root(book) | Target::Node(Key { book, .. })) | Config::Scripts(book) => book,
             _ => self.current,
         };
         let shown = self.key();
@@ -1735,6 +1739,7 @@ impl Render for LiteApp {
         let content = match self.config {
             Some(Config::Auth(target)) => self.config_pane(target, cx).into_any_element(),
             Some(Config::Environments) => self.environments_pane(cx).into_any_element(),
+            Some(Config::Scripts(book)) => self.scripts_pane(book, cx).into_any_element(),
             None => {
                 // One identifier per layout: sizes set in one do not apply to the other.
                 let group = match self.prefs.response {
@@ -1799,6 +1804,10 @@ fn main() {
     let path = std::env::args_os().nth(1).map(PathBuf::from);
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
+        // Windows draws its own questions.
+        if !cfg!(windows) {
+            cx.set_prompt_builder(prompt::render);
+        }
         let xml = tree_sitter_xml::LANGUAGE_XML.into();
         LanguageRegistry::singleton()
             .register("xml", &GrammarConfig::new("xml", xml, vec![], tree_sitter_xml::XML_HIGHLIGHT_QUERY, "", ""));

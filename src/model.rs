@@ -17,6 +17,15 @@ pub struct Scripts {
     pub after: String,
 }
 
+/// A script of a collection, with the level it belongs to.
+#[derive(Debug, PartialEq)]
+pub struct Script<'a> {
+    /// “Collection”, “Folder A / B” or “Request A / name”.
+    pub place: String,
+    pub after: bool,
+    pub source: &'a str,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FormPart {
     pub name: String,
@@ -287,6 +296,34 @@ impl Collection {
         let copy = Env { id: new_id("env"), name, source: None, template, data: original.data.clone() };
         self.envs.insert(index + 1, copy);
         index + 1
+    }
+
+    /// Every script that sending a request of this collection can run: its own, then the tree in file order.
+    pub fn all_scripts(&self) -> Vec<Script<'_>> {
+        fn add<'a>(out: &mut Vec<Script<'a>>, place: &str, scripts: &'a Scripts) {
+            for (after, source) in [(false, &scripts.pre), (true, &scripts.after)] {
+                if !source.trim().is_empty() {
+                    out.push(Script { place: place.to_owned(), after, source });
+                }
+            }
+        }
+        let mut out = vec![];
+        add(&mut out, "Collection", &self.scripts);
+        let mut stack: Vec<usize> = self.roots.iter().rev().copied().collect();
+        while let Some(i) = stack.pop() {
+            let node = &self.nodes[i];
+            let level = match node.kind {
+                Kind::Folder { .. } => "Folder",
+                Kind::Request(_) => "Request",
+                // Cannot be sent: its scripts never run.
+                Kind::Unsupported => continue,
+            };
+            let path: Vec<&str> =
+                self.ancestors(i).into_iter().chain([i]).map(|n| self.nodes[n].name.as_str()).collect();
+            add(&mut out, &format!("{level} {}", path.join(" / ")), &node.scripts);
+            stack.extend(node.children.iter().rev().copied());
+        }
+        out
     }
 
     /// Parent folders, from the root to the request.
