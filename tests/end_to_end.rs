@@ -394,7 +394,9 @@ fn preferences_survive_a_restart() {
     prefs.tabs = TabLayout::Vertical;
     prefs.save(&path).unwrap();
     let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    assert_eq!(saved, json!({ "futur": 1, "tabs": "vertical", "response": "below", "environment": "json" }));
+    let expected = json!({ "futur": 1, "tabs": "vertical", "response": "below", "environment": "json",
+        "history": true, "historyRuns": 20, "historyDays": 0 });
+    assert_eq!(saved, expected);
 
     std::fs::write(&path, "{ invalid").unwrap();
     assert!(Preferences::load(&path).is_err());
@@ -877,7 +879,7 @@ fn history_follows_a_moved_request() {
     let root = std::env::temp_dir().join(format!("sendwright-history-move-{}", std::process::id()));
     let (old, new) = (History::new(&root, "a", "req"), History::new(&root, "b", "req"));
     old.move_to(&new).unwrap();
-    old.record(7, "GET", "Base", &Outcome::default()).unwrap();
+    old.record(7, "GET", "Base", &Outcome::default(), Default::default()).unwrap();
     old.move_to(&new).unwrap();
     assert_eq!((old.entries().len(), new.entries()[0].at), (0, 7));
     std::fs::remove_dir_all(&root).unwrap();
@@ -885,14 +887,15 @@ fn history_follows_a_moved_request() {
 
 #[test]
 fn history_keeps_the_last_runs() {
-    use sendwright::history::{History, KEPT};
+    use sendwright::history::{History, Retention};
+    const KEPT: usize = 20;
     let root = std::env::temp_dir().join(format!("sendwright-history-{}", std::process::id()));
     let (_, outcome) = scripted("insomnia.environment.set('v', 1); console.log('avant\\nmore')", "insomnia.test('ok', () => {})");
     let history = History::new(&root, "a.yaml", "req_1");
     assert!(history.entries().is_empty());
     for _ in 0..KEPT + 2 {
         // Same time: each run is still kept separately.
-        history.record(1000, "POST", "Base", &outcome).unwrap();
+        history.record(1000, "POST", "Base", &outcome, Retention::default()).unwrap();
     }
     let entries = history.entries();
     assert_eq!((entries.len(), entries[0].at, entries[KEPT - 1].at), (KEPT, 1000 + KEPT as u64 + 1, 1002));
@@ -905,7 +908,7 @@ fn history_keeps_the_last_runs() {
 
     let failed = Outcome { error: Some("host not found".into()), ..Default::default() };
     let other = History::new(&root, "b.yaml", "req_1");
-    let at = other.record(5, "GET", "Base", &failed).unwrap();
+    let at = other.record(5, "GET", "Base", &failed, Retention::default()).unwrap();
     let (entry, read) = other.read(at).unwrap();
     assert_eq!((entry.status, read.error.as_deref(), read.response.is_none()), (None, Some("host not found"), true));
 
@@ -934,5 +937,61 @@ fn workspace_preferences_survive_a_restart() {
     let prefs = Preferences::load(&path).unwrap();
     assert_eq!(prefs.workspace(), ["b.yaml".to_owned(), known.clone()]);
     assert_eq!((prefs.active_env(&known), prefs.collapsed(&known), prefs.collapsed("b.yaml")), ("env_1", true, false));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// Empty folder for a test, deleted by a previous one if needed.
+fn scratch(name: &str) -> std::path::PathBuf {
+    let folder = std::env::temp_dir().join(format!("sendwright-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+#[test]
+fn history_retention_and_deletion() {
+    use sendwright::history::{History, Retention};
+    let root = scratch("retention");
+    let history = History::new(&root, "c.yaml", "req_1");
+    let other = History::new(&root, "closed.yaml", "req_1");
+    let day = 86_400_000;
+    let keep = |runs, max_days: Option<u64>| Retention { runs, max_age: max_days.map(|d| std::time::Duration::from_secs(d * 86_400)) };
+    let record = |h: &History, at, retention| h.record(at, "GET", "", &Outcome::default(), retention).unwrap();
+    let dates = |h: &History| h.entries().iter().map(|e| e.at / day).collect::<Vec<_>>();
+
+    for i in 1..=4 {
+        record(&history, i * day, keep(3, None));
+    }
+    assert_eq!(dates(&history), [4, 3, 2]);
+    record(&history, 10 * day, keep(3, Some(7)));
+    assert_eq!(dates(&history), [10, 4, 3]);
+
+    // At startup: every request, including those of collections that are not open.
+    record(&other, day, keep(3, None));
+    History::prune_all(&root, keep(3, Some(7)), 11 * day).unwrap();
+    assert_eq!(dates(&history), [10, 4]);
+    assert!(dates(&other).is_empty());
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+
+    History::delete_all(&root).unwrap();
+    assert!(!root.exists() && history.entries().is_empty());
+    History::delete_all(&root).unwrap();
+}
+
+#[test]
+fn history_settings_survive_a_restart() {
+    let folder = scratch("history-prefs");
+    let path = folder.join("preferences.json");
+    let mut prefs = Preferences::load(&path).unwrap();
+    assert!(prefs.history && prefs.retention().runs == 20 && prefs.retention().max_age.is_none());
+    (prefs.history, prefs.history_runs, prefs.history_days) = (false, 5, 7);
+    prefs.save(&path).unwrap();
+    let saved = Preferences::load(&path).unwrap();
+    assert_eq!((saved.history, saved.history_runs, saved.history_days), (false, 5, 7));
+
+    // A value that is not understood does not turn the history back on.
+    std::fs::write(&path, r#"{ "history": "no" }"#).unwrap();
+    assert!(!Preferences::load(&path).unwrap().history);
+    assert!(!Preferences::unreadable().history);
     std::fs::remove_dir_all(&folder).unwrap();
 }

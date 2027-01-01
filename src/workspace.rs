@@ -85,6 +85,7 @@ impl LiteApp {
         for path in self.prefs.workspace() {
             self.add_book(Book::open(Path::new(&path)));
         }
+        self.apply_retention();
         self.rebuild_rows();
         let shown = self.restore_opened();
         if let Some(key) = shown.or_else(|| self.startup_request().filter(|_| path.is_none())) {
@@ -380,7 +381,7 @@ impl LiteApp {
         let drafts = self.drafts.iter().any(|key| key.book == book && !self.is_blank(*key));
         let drafts = if drafts { "\n\nIts new unsaved requests will be lost." } else { "" };
         let detail = format!(
-            "“Remove from the list” keeps the file, which can be opened again. “Delete the file” erases it permanently, along with the history of its requests.\n\n{}{lost}{drafts}",
+            "“Remove from the list” keeps the file, which can be opened again, and the history of its requests. “Delete the file” erases it permanently, along with the history of its requests.\n\n{}{lost}{drafts}",
             file.shown_path()
         );
         let answers = match file.document {

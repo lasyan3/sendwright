@@ -8,7 +8,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sendwright::{
-    history::{self, History},
+    history::History,
     model::Kind,
     pipeline,
 };
@@ -21,6 +21,11 @@ pub const TAB: usize = 2;
 pub fn date(at: u64) -> String {
     let date = jiff::Timestamp::from_millisecond(at as i64).map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::system()));
     date.map(|d| d.strftime("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_default()
+}
+
+/// Time in milliseconds, which dates the runs.
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 /// Refusal of an action that would remove what a request being sent needs.
@@ -46,10 +51,33 @@ impl LiteApp {
         Some(History::new(&history_root()?, &book.path, &book.collection.nodes[key.node].id))
     }
 
+    /// Deletes the runs that the preferences no longer keep.
+    pub fn apply_retention(&mut self) {
+        // Unreadable preferences: the retention the user chose is unknown.
+        if !self.prefs_readable {
+            return;
+        }
+        if let Some(Err(e)) = history_root().map(|root| History::prune_all(&root, self.prefs.retention(), now())) {
+            self.message = Some(format!("{e:#}").into());
+        }
+        self.list_runs();
+    }
+
+    /// Reads the history of the shown request again.
+    pub fn list_runs(&mut self) {
+        self.runs = self.key().and_then(|key| self.history(key)).map(|h| h.entries()).unwrap_or_default();
+    }
+
     /// Reads the history of the request just shown, and its last response if it is no longer in memory.
     pub fn load_runs(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
         self.reading = Task::ready(());
-        self.runs = self.history(key).map(|h| h.entries()).unwrap_or_default();
+        let history = self.history(key);
+        if self.prefs_readable
+            && let Some(Err(e)) = history.as_ref().map(|h| h.prune(self.prefs.retention(), now()))
+        {
+            self.message = Some(format!("{e:#}").into());
+        }
+        self.runs = history.map(|h| h.entries()).unwrap_or_default();
         if !self.sent.contains_key(&key)
             && let Some(last) = self.runs.first()
         {
@@ -112,9 +140,10 @@ impl LiteApp {
             self.mark_used(key.node, cx);
         }
         cx.notify();
-        let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        let at = now();
         let (collection, env, client) = (self.collection().clone(), self.books[key.book].env, self.client.clone());
-        let history = self.history(key);
+        let history = self.history(key).filter(|_| self.prefs.history);
+        let retention = self.prefs.retention();
         let work = cx.background_spawn(async move {
             let outcome = pipeline::run(&collection, key.node, env, &client);
             let shown = outcome.response.as_ref().map(pretty).unwrap_or_default();
@@ -122,7 +151,7 @@ impl LiteApp {
                 Kind::Request(r) => r.method.as_str(),
                 _ => "",
             };
-            let recorded = history.map_or(Ok(at), |h| h.record(at, method, &collection.env_label(env), &outcome));
+            let recorded = history.map_or(Ok(at), |h| h.record(at, method, &collection.env_label(env), &outcome, retention));
             (outcome, SharedString::from(shown), recorded, collection)
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -155,7 +184,7 @@ impl LiteApp {
                         this.response_tab = 0;
                     }
                     this.show_sent(key, sent, window, cx);
-                    this.runs = this.history(key).map(|h| h.entries()).unwrap_or_default();
+                    this.list_runs();
                 } else if this.opened.contains(&key) {
                     this.sent.insert(key, sent);
                 }
@@ -215,7 +244,11 @@ impl LiteApp {
                 "The history starts once the request is saved.".to_owned()
             }
             true => "Nothing sent yet.".to_owned(),
-            false => format!("Click a run to see its response again. The last {} are kept.", history::KEPT),
+            false => format!("Click a run to see its response again. The last {} are kept.", self.prefs.history_runs),
+        };
+        let note = match self.prefs.history {
+            true => note,
+            false => "The history is turned off: new runs are not kept.".to_owned(),
         };
         v_flex()
             .flex_1()

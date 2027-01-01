@@ -689,6 +689,7 @@ impl LiteApp {
             Some(Config::Auth(config)) => config == target,
             Some(Config::Environments) => target == Target::Root(self.current),
             Some(Config::Scripts(book)) => target == Target::Root(book),
+            Some(Config::Privacy) => false,
             None => self.key().map(Target::Node) == Some(target),
         };
         let hover = theme.accent;

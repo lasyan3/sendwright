@@ -4,6 +4,7 @@ mod drafts;
 mod environments;
 mod input;
 mod look;
+mod privacy;
 mod prompt;
 mod runs;
 mod scripts;
@@ -178,6 +179,8 @@ enum Config {
     Environments,
     /// Every script of a collection, read only.
     Scripts(usize),
+    /// What is kept and what runs, for all collections.
+    Privacy,
 }
 
 struct LiteApp {
@@ -463,7 +466,10 @@ impl LiteApp {
             .unwrap_or(true)
         });
         let (prefs, prefs_error) = match prefs::default_path().map(|path| Preferences::load(&path)) {
-            Some(Err(e)) => (Preferences::default(), Some(format!("Preferences ignored: {e:#}"))),
+            Some(Err(e)) => {
+                let message = format!("Preferences ignored: {e:#}. The history is off until the preferences are saved.");
+                (Preferences::unreadable(), Some(message))
+            }
             Some(Ok(prefs)) => (prefs, None),
             None => (Preferences::default(), None),
         };
@@ -1167,7 +1173,7 @@ impl LiteApp {
             }))
             .trigger(Button::new("edit-preferences").ghost().small().icon(IconName::Settings).tooltip("Preferences (Ctrl+,)"))
             .content(move |_, _, cx| {
-                let (view, response_view) = (view.clone(), view.clone());
+                let (view, response_view, privacy_view) = (view.clone(), view.clone(), view.clone());
                 v_flex()
                     .w(px(250.))
                     .gap_2()
@@ -1193,6 +1199,12 @@ impl LiteApp {
                                 response_view.update(cx, |this, cx| this.set_response_layout(RESPONSES[*index], cx));
                             }),
                     )
+                    .child(Button::new("privacy").small().h(theme::FIELD).label("History and security…").on_click(move |_, window, cx| {
+                        privacy_view.update(cx, |this, cx| {
+                            this.prefs_open = false;
+                            this.show_config(Config::Privacy, window, cx);
+                        });
+                    }))
                     .child(div().text_xs().text_color(cx.theme().muted_foreground).child(concat!("Sendwright v", env!("CARGO_PKG_VERSION"))))
             })
     }
@@ -1740,6 +1752,7 @@ impl Render for LiteApp {
             Some(Config::Auth(target)) => self.config_pane(target, cx).into_any_element(),
             Some(Config::Environments) => self.environments_pane(cx).into_any_element(),
             Some(Config::Scripts(book)) => self.scripts_pane(book, cx).into_any_element(),
+            Some(Config::Privacy) => self.privacy_pane(cx).into_any_element(),
             None => {
                 // One identifier per layout: sizes set in one do not apply to the other.
                 let group = match self.prefs.response {

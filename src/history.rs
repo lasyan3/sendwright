@@ -14,8 +14,21 @@ use std::{
     time::Duration,
 };
 
-/// Runs kept for each request.
-pub const KEPT: usize = 20;
+/// Which runs of a request are kept.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Retention {
+    /// Number of runs.
+    pub runs: usize,
+    /// Older runs are deleted; `None`: no limit.
+    pub max_age: Option<Duration>,
+}
+
+impl Default for Retention {
+    fn default() -> Self {
+        Self { runs: 20, max_age: None }
+    }
+}
+
 /// Beyond this, only the start of the body is kept.
 const MAX_BODY: usize = 5 * 1024 * 1024;
 
@@ -60,6 +73,37 @@ impl History {
         Self { folder: root.join(format!("{:016x}", hash(collection))).join(format!("{:016x}", hash(request))) }
     }
 
+    /// Applies the retention to every request, including those of collections no longer open.
+    pub fn prune_all(root: &Path, retention: Retention, now: u64) -> Result<()> {
+        let folders = |path: &Path| fs::read_dir(path).into_iter().flatten().flatten().map(|f| f.path()).filter(|p| p.is_dir());
+        for collection in folders(root) {
+            for folder in folders(&collection) {
+                let history = Self { folder };
+                history.prune(retention, now)?;
+                // Fails, as wanted, if the folder still has runs.
+                let _ = fs::remove_dir(&history.folder);
+            }
+            let _ = fs::remove_dir(&collection);
+        }
+        Ok(())
+    }
+
+    /// Deletes the history of every request.
+    pub fn delete_all(root: &Path) -> Result<()> {
+        remove_folder(root)
+    }
+
+    /// Deletes the runs that the retention does not keep. `now`: in milliseconds.
+    pub fn prune(&self, retention: Retention, now: u64) -> Result<()> {
+        let oldest = retention.max_age.map_or(0, |age| now.saturating_sub(age.as_millis() as u64));
+        for (rank, at) in self.dates().into_iter().enumerate() {
+            if rank >= retention.runs || at < oldest {
+                fs::remove_file(self.file(at)).context("clearing the history")?;
+            }
+        }
+        Ok(())
+    }
+
     /// Clears the history of every request of a collection.
     pub fn clear_collection(root: &Path, collection: &str) -> Result<()> {
         remove_folder(&root.join(format!("{:016x}", hash(collection))))
@@ -91,7 +135,7 @@ impl History {
     }
 
     /// Keeps a run and forgets the oldest ones. Returns its time, shifted if already taken.
-    pub fn record(&self, at: u64, method: &str, env: &str, outcome: &Outcome) -> Result<u64> {
+    pub fn record(&self, at: u64, method: &str, env: &str, outcome: &Outcome, retention: Retention) -> Result<u64> {
         let response = outcome.response.as_ref();
         let body = response.map_or(&[][..], |r| &r.body);
         let tests: Vec<_> = outcome.tests.iter().map(|t| json!([t.name, t.status, t.error])).collect();
@@ -110,9 +154,7 @@ impl History {
         // `to_string` escapes line breaks: the summary fits on one line.
         file.write_all(format!("{summary}\n").as_bytes())?;
         file.write_all(&body[..body.len().min(MAX_BODY)])?;
-        for old in self.dates().into_iter().skip(KEPT) {
-            fs::remove_file(self.file(old))?;
-        }
+        self.prune(retention, at)?;
         Ok(at)
     }
 

@@ -30,7 +30,8 @@ In Insomnia, export the collection in the **Insomnia v5** format (YAML).
   "Scripts…" (right-click the collection) shows all of them: those of the collection, its folders and its requests.
 - **Environments**: the button next to the list adds, renames, copies, deletes and activates the sub-environments of the
   shown collection. Each collection remembers its active environment.
-- **History** (below the response): the last 20 runs of each request, with their response; click one to show it again.
+- **History** (below the response): the last runs of each request (20 by default), with their response; click one to show
+  it again. "History and security…" in the preferences turns it off, sets what is kept and deletes it all.
 - Open requests are tabs, vertical on the right or horizontal on top depending on the preferences; each keeps its last response. Middle-click or `Ctrl+W` to close,
   double-click to rename, drag to reorder within their collection. They are reopened at startup, except unsaved requests.
 - Tabs are grouped by collection, under its name. A dot of the same tint marks that name
@@ -72,6 +73,8 @@ The gear button (`Ctrl+,`) opens the preferences, saved on every change in
 - `tabs`: `"vertical"` (default) or `"horizontal"`, layout of the open requests.
 - `response`: `"below"` (default) or `"beside"`, response below the request or to its right.
 - `environment`: `"json"` (default) or `"table"`, how the environment is shown.
+- `history`: `true` (default) or `false`, whether runs are written to disk. `historyRuns`: runs kept for each request
+  (20 by default). `historyDays`: runs older than that are deleted (0, the default: no limit).
 - `workspace`: collection files, in the order they were added.
 - `opened`: open requests, in tab order; `shown` marks the one on screen.
 - `sort`: tree sorting (`"manual"` by default, `"name-asc"`, `"name-desc"` or `"recent"`).
@@ -86,8 +89,16 @@ A question is asked if the file was changed elsewhere, or on quitting if somethi
 (for example an environment with invalid JSON).
 Insomnia only sees the changes after the file is imported again.
 
-The history is in `%APPDATA%\sendwright\history`, unencrypted: it can contain tokens or received data. Only the first 5 MB
-of a response are kept. Deleting a request, or the file of a collection, clears its history.
+## History
+
+The history is in `%APPDATA%\sendwright\history` (`~/.config/sendwright/history` outside Windows), **unencrypted**. For each
+run it keeps: the time, the method, the URL, the environment name, the status, the duration, the response headers and the
+first 5 MB of the response body, the error message, the results of the tests and what the scripts printed. The body and the
+headers of the request are not kept. Drafts have no history.
+
+Deleting a request, or the file of a collection, clears its history. **"Remove from the list" keeps it.** "History and
+security…" in the preferences can delete the whole history, turn it off, and limit the number and the age of the runs; the
+limits are applied again at each start. If the preferences file is unreadable, nothing new is written.
 
 ## Limitations
 

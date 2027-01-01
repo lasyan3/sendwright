@@ -1,5 +1,5 @@
 //! Application preferences, in a per-user JSON file.
-use crate::{save::replace_file, tree::Sort};
+use crate::{history::Retention, save::replace_file, tree::Sort};
 use anyhow::{Context, Result};
 use serde_json::{Map, Value, json};
 use std::{
@@ -7,6 +7,7 @@ use std::{
     env, fs,
     io::ErrorKind,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 /// Where open requests are shown.
@@ -39,17 +40,46 @@ pub struct OpenedRequest {
     pub shown: bool,
 }
 
-#[derive(Default)]
 pub struct Preferences {
     pub tabs: TabLayout,
     pub response: ResponseLayout,
     /// Environment shown as a table rather than as JSON.
     pub env_table: bool,
+    /// Runs are written to the history.
+    pub history: bool,
+    /// Runs kept for each request.
+    pub history_runs: usize,
+    /// Runs older than this many days are deleted; 0: no limit.
+    pub history_days: u64,
     /// Content read, to keep the fields unknown to this version.
     source: Map<String, Value>,
 }
 
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            tabs: TabLayout::default(),
+            response: ResponseLayout::default(),
+            env_table: false,
+            history: true,
+            history_runs: Retention::default().runs,
+            history_days: 0,
+            source: Map::new(),
+        }
+    }
+}
+
 impl Preferences {
+    /// What to use when the file is unreadable: nothing the user may have turned off.
+    pub fn unreadable() -> Self {
+        Self { history: false, ..Self::default() }
+    }
+
+    pub fn retention(&self) -> Retention {
+        let max_age = (self.history_days > 0).then(|| Duration::from_secs(self.history_days.saturating_mul(86_400)));
+        Retention { runs: self.history_runs, max_age }
+    }
+
     /// A missing file gives the default values.
     pub fn load(path: &Path) -> Result<Self> {
         let text = match fs::read_to_string(path) {
@@ -67,7 +97,12 @@ impl Preferences {
             _ => ResponseLayout::Below,
         };
         let env_table = source.get("environment").and_then(Value::as_str) == Some("table");
-        Ok(Self { tabs, response, env_table, source })
+        // Anything but `true` turns it off: a mistake in the file must not store more than intended.
+        let history = source.get("history").is_none_or(|v| v == true);
+        let number = |key| source.get(key).and_then(Value::as_u64);
+        let history_runs = number("historyRuns").map_or(Retention::default().runs, |n| n.max(1) as usize);
+        let history_days = number("historyDays").unwrap_or(0);
+        Ok(Self { tabs, response, env_table, history, history_runs, history_days, source })
     }
 
     /// Display order of the whole workspace.
@@ -195,6 +230,9 @@ impl Preferences {
         };
         self.source.insert("response".into(), json!(response));
         self.source.insert("environment".into(), json!(if self.env_table { "table" } else { "json" }));
+        self.source.insert("history".into(), json!(self.history));
+        self.source.insert("historyRuns".into(), json!(self.history_runs));
+        self.source.insert("historyDays".into(), json!(self.history_days));
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder).with_context(|| format!("creating {}", folder.display()))?;
         }
